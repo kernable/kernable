@@ -170,9 +170,14 @@ bytes (256 MiB by default) and twice its image, the relay compacts it:
    reader, or one behind the image, starts from the image and takes the records after it.
 
 The copy keeps its history (the same records, checked against the same checkpoints); only what
-lies before the image is gone from the relay. A compaction that does not finish (the pusher went
-away, the relay stopped) is dropped and asked for again later; until then the copy goes on as it
-was. A backup of the copy begins a new generation with the new file. `--compact-at off` turns it
+lies before the image is gone from the relay.
+
+An image cut off on its way (the connection to the relay broke) goes on where it stopped: the
+pusher keeps what it sent, sealed, in `<copy-key>.compact` beside its copy key, and the relay keeps
+the parts it took. When the pusher connects again, the relay names the image and how many of its
+parts it holds, and the pusher sends the rest; once the relay holds the image whole, it says so
+and the pusher deletes its file. A compaction that goes nowhere for ten minutes, or one the relay
+lost at a restart, is dropped and asked for again; until then the copy goes on as it was. A backup of the copy begins a new generation with the new file. `--compact-at off` turns it
 off.
 
 ## 3. The pusher, beside the writer

@@ -194,6 +194,7 @@ fn start_pusher_anew(
         trust: push::Trust::load(vec![id(&root())], None).unwrap(),
         pushed: None,
         copy_key_file: None,
+        compact_spool: Some(dir.join("pusher.compact")),
     };
     tokio::spawn(async move {
         push::run(pusher).await.unwrap();
@@ -329,6 +330,7 @@ async fn a_relay_serves_only_the_readers_it_names_a_copy_it_holds() {
         trust: push::Trust::load(Vec::new(), None).unwrap(),
         pushed: None,
         copy_key_file: None,
+        compact_spool: None,
     };
     let pushing = tokio::spawn(push::run(stranger));
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -1515,6 +1517,7 @@ async fn a_kernel_becomes_the_writer_of_its_copy_once_the_relay_takes_its_pusher
         trust: push::Trust::load(Vec::new(), None).unwrap(),
         pushed: None,
         copy_key_file: None,
+        compact_spool: None,
     };
     tokio::spawn(async move { push::run(pusher).await.unwrap() });
     for i in 20..23 {
@@ -1594,6 +1597,7 @@ async fn a_new_reader_gets_the_copy_key_sealed_to_its_key_by_its_grant() {
         trust: push::Trust::load(vec![id(&root())], None).unwrap(),
         pushed: None,
         copy_key_file: None,
+        compact_spool: None,
     };
     tokio::spawn(async move { push::run(pusher).await.unwrap() });
 
@@ -1737,6 +1741,7 @@ async fn a_rotated_copy_key_reaches_granted_readers_and_the_copy_begins_anew_und
                 trust: push::Trust::load(vec![id(&root())], None).unwrap(),
                 pushed: Some(pushed.clone()),
                 copy_key_file: Some(file.clone()),
+                compact_spool: None,
             };
             match push::run(pusher).await {
                 Err(e) if e.downcast_ref::<push::KeyChanged>().is_some() => continue,
@@ -1861,6 +1866,11 @@ async fn a_relay_compacts_a_copy_that_outgrew_its_image_and_its_readers_go_on() 
         i += 1;
     }
     assert!(!dir.0.join("copies/shop/log.compact").exists());
+    // The relay holds the fresh image whole: the pusher let go of the one it kept.
+    until("the pusher's spool is gone", || {
+        !dir.0.join("pusher.compact").exists()
+    })
+    .await;
 
     // The reader that followed meanwhile goes on, record by record, without starting over.
     for j in i..i + 20 {
@@ -1885,4 +1895,167 @@ async fn a_relay_compacts_a_copy_that_outgrew_its_image_and_its_readers_go_on() 
     })
     .await;
     assert_eq!(held(&fresh), held(&live));
+}
+
+/// A push stream to `copy` at `relay` with key 90, as a pusher opens it, past the relay's start.
+async fn raw_push(
+    relay: &str,
+    copy: &str,
+) -> (
+    tokio::sync::mpsc::Sender<kernable_core::proto::PushRequest>,
+    tonic::Streaming<kernable_core::proto::PushResponse>,
+) {
+    use kernable_core::proto::{
+        ChallengeResponse, PushHello, PushRequest, push_request, push_response,
+        relay_service_client::RelayServiceClient,
+    };
+    let key = key(90);
+    let (tx, rx) = tokio::sync::mpsc::channel(16);
+    let say = |msg| PushRequest { msg: Some(msg) };
+    tx.send(say(push_request::Msg::Hello(PushHello {
+        key_id: id(&key),
+        copy: copy.to_owned(),
+        protocol: kernable_core::PROTOCOL,
+    })))
+    .await
+    .unwrap();
+    let mut request = tonic::Request::new(tokio_stream::wrappers::ReceiverStream::new(rx));
+    relay::sign_stream(&mut request, &key, "push", copy).unwrap();
+    let channel = kernable_core::transport::connect(relay).await.unwrap();
+    let mut from = RelayServiceClient::new(channel)
+        .push(request)
+        .await
+        .unwrap()
+        .into_inner();
+    let Some(push_response::Msg::Challenge(c)) = from.message().await.unwrap().unwrap().msg else {
+        panic!("no challenge");
+    };
+    let proof =
+        kernable_core::signing::sign(&key, &kernable_core::signing::challenge_message(&c.nonce));
+    tx.send(say(push_request::Msg::ChallengeResponse(
+        ChallengeResponse { sig: proof.sig },
+    )))
+    .await
+    .unwrap();
+    let Some(push_response::Msg::Start(_)) = from.message().await.unwrap().unwrap().msg else {
+        panic!("no start");
+    };
+    (tx, from)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fresh_image_cut_off_goes_on_from_the_parts_the_relay_holds() {
+    use kernable_core::proto::{
+        CompactEnd, CompactImage, ImageBatch, ImageEnd, PushRequest, RecordBatch, ReplicatedRecord,
+        push_request, push_response,
+    };
+    let dir = Dir::new("relays-compact-resume");
+    let relay = start_compacting_relay(&dir.0, 1).await;
+    let say = |msg| PushRequest { msg: Some(msg) };
+    // Sealed as a pusher sends them: the relay sees positions and hashes only.
+    let part = |index: u64| {
+        say(push_request::Msg::CompactImage(CompactImage {
+            id: vec![7; 16],
+            index,
+            batch: Some(ImageBatch {
+                sealed: vec![index as u8 + 1; 8],
+                ..Default::default()
+            }),
+        }))
+    };
+    let next = async |from: &mut tonic::Streaming<kernable_core::proto::PushResponse>| {
+        tokio::time::timeout(Duration::from_secs(10), from.message())
+            .await
+            .expect("an answer")
+            .unwrap()
+            .unwrap()
+            .msg
+            .unwrap()
+    };
+
+    let (tx, mut from) = raw_push(&relay, "shop").await;
+    tx.send(say(push_request::Msg::Records(RecordBatch {
+        records: (1..=3)
+            .map(|seq| ReplicatedRecord {
+                seq,
+                hash: vec![seq as u8; 32],
+                sealed: vec![1; 8],
+                record: None,
+            })
+            .collect(),
+        sealed: vec![1; 8],
+        head: 3,
+        ..Default::default()
+    })))
+    .await
+    .unwrap();
+    // The copy holds more than 1 byte and twice its image (none): the relay asks for one.
+    let mut asked = false;
+    for _ in 0..2 {
+        match next(&mut from).await {
+            push_response::Msg::Ack(a) => assert_eq!(a.seq, 3),
+            push_response::Msg::Compact(c) => {
+                assert!(c.id.is_empty(), "a new image");
+                asked = true;
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(asked);
+    tx.send(part(0)).await.unwrap();
+    tx.send(part(1)).await.unwrap();
+    // The push ends halfway through the image.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    drop((tx, from));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    // The next push hears where the image stands.
+    let (tx, mut from) = raw_push(&relay, "shop").await;
+    match next(&mut from).await {
+        push_response::Msg::Compact(c) => {
+            assert_eq!((c.id, c.from), (vec![7; 16], 2));
+        }
+        other => panic!("{other:?}"),
+    }
+    // A part it holds, sent again, is passed over; the rest and the end complete it.
+    tx.send(part(1)).await.unwrap();
+    tx.send(part(2)).await.unwrap();
+    tx.send(say(push_request::Msg::CompactEnd(CompactEnd {
+        id: vec![7; 16],
+        index: 3,
+        end: Some(ImageEnd {
+            seq: 3,
+            hash: vec![3; 32],
+            sealed: vec![9; 8],
+        }),
+    })))
+    .await
+    .unwrap();
+    match next(&mut from).await {
+        push_response::Msg::CompactTaken(t) => assert_eq!(t.id, vec![7; 16]),
+        other => panic!("{other:?}"),
+    }
+    // It stands on record 3, which the copy holds: swapped in at once.
+    let log = dir.0.join("copies/shop/log");
+    until("the copy is compacted", || {
+        std::fs::read(&log).is_ok_and(|b| b.len() > 4 && b[4] == 1)
+    })
+    .await;
+    // Its image's three parts and its end: nothing doubled.
+    let bytes = std::fs::read(&log).unwrap();
+    let kinds: Vec<u8> = {
+        let (mut at, mut kinds) = (0, vec![]);
+        while at + 29 <= bytes.len() {
+            let len = u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+            kinds.push(bytes[at + 4]);
+            at += 29 + len;
+        }
+        kinds
+    };
+    assert_eq!(
+        kinds,
+        [1, 1, 1, 2],
+        "three image parts, its end, no records after it"
+    );
+    drop(tx);
 }

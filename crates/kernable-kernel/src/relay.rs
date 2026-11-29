@@ -538,12 +538,16 @@ impl Image {
     }
 }
 
-/// A compaction under way: the fresh image being written to `log.compact`, and, once it ended,
-/// where it stands.
+/// A compaction under way: the fresh image being written to `log.compact` (its random ID, the
+/// parts it holds), and, once it ended, where it stands. It outlasts a push that ends halfway:
+/// the pusher's next push goes on from the parts it holds.
 struct Compaction {
     image: Image,
+    id: Vec<u8>,
+    parts: u64,
     at: Option<Point>,
-    begun: std::time::Instant,
+    /// When a part last came: one that stalls this long is dropped.
+    touched: std::time::Instant,
 }
 
 impl Drop for Compaction {
@@ -696,7 +700,7 @@ impl Copy {
             let mut compacting = self.compacting();
             match compacting.as_ref() {
                 // Stuck (its image never came whole, or the copy never reached it): dropped.
-                Some(c) if c.begun.elapsed() >= COMPACT_ASK_AGAIN => *compacting = None,
+                Some(c) if c.touched.elapsed() >= COMPACT_ASK_AGAIN => *compacting = None,
                 Some(_) => return None,
                 None => {}
             }
@@ -1129,14 +1133,8 @@ async fn push(
     .await?;
     let mut image: Option<Image> = None;
     let dir = copy.log().dir.clone();
-    // A compaction this pusher did not finish ends with it.
-    struct EndCompaction(Arc<Copy>);
-    impl Drop for EndCompaction {
-        fn drop(&mut self) {
-            *self.0.compacting() = None;
-        }
-    }
-    let _end_compaction = EndCompaction(Arc::clone(&copy));
+    // A fresh image it holds in part (the push before ended halfway) goes on from there.
+    resume_compaction(&copy, out).await?;
     ask_to_compact(&relay, &copy, out).await?;
     while let Some(message) = inbound.message().await? {
         copy.heard(match &message.msg {
@@ -1182,47 +1180,59 @@ async fn push(
                 tracing::info!(copy = %copy.name, at = seq, "the copy begins anew");
                 Some(seq)
             }
-            Some(push_request::Msg::CompactImage(batch)) => {
+            Some(push_request::Msg::CompactImage(part)) => {
+                let batch = part.batch.ok_or_else(|| {
+                    Status::invalid_argument("a fresh image's part without its batch")
+                })?;
                 let mut compacting = copy.compacting();
-                if compacting.is_none() {
-                    tracing::info!(copy = %copy.name, "a fresh image for compacting the copy begins");
-                    *compacting = Some(Compaction {
-                        image: Image::begin_as(&dir, "log.compact").map_err(internal)?,
-                        at: None,
-                        begun: std::time::Instant::now(),
-                    });
+                if let Some(compaction) =
+                    take_part(&mut compacting, &dir, &part.id, part.index, &copy.name)?
+                {
+                    let msg = PushRequest {
+                        msg: Some(push_request::Msg::Image(batch)),
+                    };
+                    compaction.image.push(Kind::Image, 0, &msg)?;
+                    compaction.parts += 1;
                 }
-                let compaction = compacting.as_mut().expect("begun above");
-                if compaction.at.is_some() {
-                    return Err(Status::invalid_argument(
-                        "a compaction's image after its end",
-                    ));
-                }
-                let msg = PushRequest {
-                    msg: Some(push_request::Msg::Image(batch)),
-                };
-                compaction.image.push(Kind::Image, 0, &msg)?;
                 None
             }
-            Some(push_request::Msg::CompactEnd(end)) => {
-                {
+            Some(push_request::Msg::CompactEnd(part)) => {
+                let end = part.end.ok_or_else(|| {
+                    Status::invalid_argument("a fresh image's end without its end")
+                })?;
+                let taken = {
                     let mut compacting = copy.compacting();
-                    let Some(compaction) = compacting.as_mut().filter(|c| c.at.is_none()) else {
-                        return Err(Status::invalid_argument(
-                            "a compaction's end without its image",
-                        ));
-                    };
-                    let at = Point {
-                        seq: end.seq,
-                        hash: end.hash.clone(),
-                    };
-                    let seq = end.seq;
-                    let msg = PushRequest {
-                        msg: Some(push_request::Msg::ImageEnd(end)),
-                    };
-                    compaction.image.push(Kind::End, seq, &msg)?;
-                    tracing::info!(copy = %copy.name, at = seq, "the fresh image ended: the copy is compacted once it holds its record");
-                    compaction.at = Some(at);
+                    match take_part(&mut compacting, &dir, &part.id, part.index, &copy.name)? {
+                        Some(compaction) => {
+                            let at = Point {
+                                seq: end.seq,
+                                hash: end.hash.clone(),
+                            };
+                            let seq = end.seq;
+                            let msg = PushRequest {
+                                msg: Some(push_request::Msg::ImageEnd(end)),
+                            };
+                            compaction.image.push(Kind::End, seq, &msg)?;
+                            compaction.image.file.sync_all().map_err(internal)?;
+                            compaction.parts += 1;
+                            compaction.at = Some(at);
+                            tracing::info!(copy = %copy.name, at = seq, "the fresh image ended: the copy is compacted once it holds its record");
+                            true
+                        }
+                        // Sent again: it holds the end already.
+                        None => compacting
+                            .as_ref()
+                            .is_some_and(|c| c.id == part.id && c.at.is_some()),
+                    }
+                };
+                if taken {
+                    say(
+                        out,
+                        push_response::Msg::CompactTaken(kernable_core::proto::CompactTaken {
+                            id: part.id,
+                        }),
+                    )
+                    .await?;
                 }
                 finish_compaction(&copy).await?;
                 None
@@ -1258,6 +1268,84 @@ async fn push(
     Ok(())
 }
 
+/// Where part `index` of the fresh image `id` goes: the compaction it continues (begun anew for a
+/// first part), or None for a part it holds already (sent again after a push ended halfway).
+/// A part that skips some, or one of another image that is not its first, is refused.
+fn take_part<'a>(
+    compacting: &'a mut Option<Compaction>,
+    dir: &Path,
+    id: &[u8],
+    index: u64,
+    copy: &str,
+) -> Result<Option<&'a mut Compaction>, Status> {
+    if !compacting.as_ref().is_some_and(|c| c.id == id) {
+        if index != 0 {
+            return Err(Status::invalid_argument(format!(
+                "part {index} of a fresh image the relay holds nothing of"
+            )));
+        }
+        tracing::info!(%copy, "a fresh image for compacting the copy begins");
+        *compacting = Some(Compaction {
+            image: Image::begin_as(dir, "log.compact").map_err(internal)?,
+            id: id.to_vec(),
+            parts: 0,
+            at: None,
+            touched: std::time::Instant::now(),
+        });
+    }
+    let compaction = compacting.as_mut().expect("there");
+    compaction.touched = std::time::Instant::now();
+    if index < compaction.parts {
+        return Ok(None);
+    }
+    if index > compaction.parts || compaction.at.is_some() {
+        return Err(Status::invalid_argument(format!(
+            "part {index} of the fresh image, which holds {} parts{}",
+            compaction.parts,
+            if compaction.at.is_some() {
+                " and its end"
+            } else {
+                ""
+            }
+        )));
+    }
+    Ok(Some(compaction))
+}
+
+/// Tells a new push where the fresh image the relay holds in part stands, so the pusher sends
+/// the rest.
+async fn resume_compaction(copy: &Arc<Copy>, out: &PushOut) -> Result<(), Status> {
+    let held = {
+        let mut compacting = copy.compacting();
+        match compacting.as_ref() {
+            Some(c) if c.touched.elapsed() >= COMPACT_ASK_AGAIN => {
+                *compacting = None;
+                None
+            }
+            Some(c) if c.at.is_none() => Some((c.id.clone(), c.parts)),
+            _ => None,
+        }
+    };
+    let Some((id, from)) = held else {
+        return Ok(());
+    };
+    let (log_bytes, image_bytes) = {
+        let log = copy.log();
+        (log.end, log.image_bytes())
+    };
+    tracing::info!(copy = %copy.name, parts = from, "the relay holds a fresh image in part: the pusher goes on from there");
+    say(
+        out,
+        push_response::Msg::Compact(kernable_core::proto::CompactRequest {
+            log_bytes,
+            image_bytes,
+            id,
+            from,
+        }),
+    )
+    .await
+}
+
 /// Asks the copy's pusher for a fresh image, if the copy should be compacted now.
 async fn ask_to_compact(relay: &Relay, copy: &Arc<Copy>, out: &PushOut) -> Result<(), Status> {
     if let Some((log_bytes, image_bytes)) = copy.should_compact(relay.config.compact_at) {
@@ -1267,6 +1355,7 @@ async fn ask_to_compact(relay: &Relay, copy: &Arc<Copy>, out: &PushOut) -> Resul
             push_response::Msg::Compact(kernable_core::proto::CompactRequest {
                 log_bytes,
                 image_bytes,
+                ..Default::default()
             }),
         )
         .await?;
@@ -1288,14 +1377,21 @@ async fn finish_compaction(copy: &Arc<Copy>) -> Result<(), Status> {
     .map_err(internal)
 }
 
+/// Whether an image's batch carries nothing in plain.
+fn image_sealed(b: &kernable_core::proto::ImageBatch) -> bool {
+    b.records.is_empty() && b.vault.is_empty() && b.files.is_empty() && !b.sealed.is_empty()
+}
+
 /// Whether `message` carries nothing in plain but positions, hashes and sizes.
 fn sealed(message: &PushRequest) -> bool {
     match &message.msg {
-        Some(push_request::Msg::Image(b) | push_request::Msg::CompactImage(b)) => {
-            b.records.is_empty() && b.vault.is_empty() && b.files.is_empty() && !b.sealed.is_empty()
+        Some(push_request::Msg::Image(b)) => image_sealed(b),
+        Some(push_request::Msg::CompactImage(part)) => {
+            part.batch.as_ref().is_some_and(image_sealed)
         }
-        Some(push_request::Msg::ImageEnd(e) | push_request::Msg::CompactEnd(e)) => {
-            !e.sealed.is_empty()
+        Some(push_request::Msg::ImageEnd(e)) => !e.sealed.is_empty(),
+        Some(push_request::Msg::CompactEnd(part)) => {
+            part.end.as_ref().is_some_and(|e| !e.sealed.is_empty())
         }
         Some(push_request::Msg::Records(b)) => {
             b.vault.is_empty()
@@ -2211,8 +2307,10 @@ mod tests {
             .unwrap();
         Compaction {
             image,
+            id: vec![1; 16],
+            parts: 2,
             at: Some(Point { seq, hash }),
-            begun: std::time::Instant::now(),
+            touched: std::time::Instant::now(),
         }
     }
 

@@ -162,8 +162,8 @@ message PushRequest {
     // A fresh image of the same history, which the relay asked for to compact the copy: it
     // builds a new log beside the copy (this image, then the copy's records after it) and swaps
     // it in once the copy holds the image's record; the copy goes on as before meanwhile.
-    ImageBatch compact_image = 6;
-    ImageEnd compact_end = 7;
+    CompactImage compact_image = 6;
+    CompactEnd compact_end = 7;
   }
 }
 
@@ -182,15 +182,40 @@ message PushResponse {
     RecordPoint start = 2;
     // Every record up to `seq` is written and synced.
     FollowAck ack = 3;
-    // The copy's log outgrew its image: send a fresh image (PushRequest.compact_image).
+    // The copy's log outgrew its image: send a fresh image (PushRequest.compact_image), or go
+    // on with the one it holds in part.
     CompactRequest compact = 4;
+    // The fresh image is whole and synced at the relay: the pusher may let go of it.
+    CompactTaken compact_taken = 5;
   }
 }
 
-// Why the relay asks for a fresh image: its log's size and its image's, in bytes.
+// Why the relay asks for a fresh image: its log's size and its image's, in bytes. With `id`,
+// it holds that image's parts before `from` (a push ended halfway): the pusher sends the rest
+// from what it kept, or, without it, a new image.
 message CompactRequest {
   uint64 log_bytes = 1;
   uint64 image_bytes = 2;
+  bytes id = 3;
+  uint64 from = 4;
+}
+
+// One part of a fresh image: its image's random ID and its place in it (from 0).
+message CompactImage {
+  bytes id = 1;
+  uint64 index = 2;
+  ImageBatch batch = 3;
+}
+
+// A fresh image's end: the part after its last batch.
+message CompactEnd {
+  bytes id = 1;
+  uint64 index = 2;
+  ImageEnd end = 3;
+}
+
+message CompactTaken {
+  bytes id = 1;
 }
 
 message SwitchoverRequest {

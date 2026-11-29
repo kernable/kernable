@@ -1013,6 +1013,7 @@ async fn partitions_ask_each_other_through_a_relay() {
         trust: push::Trust::load(Vec::new(), None).unwrap(),
         pushed: None,
         copy_key_file: None,
+        compact_spool: None,
     };
     tokio::spawn(async move { push::run(pusher).await.unwrap() });
 

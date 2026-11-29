@@ -1809,6 +1809,7 @@ async fn run_push(flags: &[&str]) -> ExitCode {
                 })
                 .transpose()?,
             copy_key_file: Some(copy_key_path.into()),
+            compact_spool: Some(format!("{copy_key_path}.compact").into()),
         })
     };
     let mut pusher = match parse() {

@@ -22,10 +22,11 @@ use std::{
 use ed25519_dalek::SigningKey;
 use kernable_core::{
     proto::{
-        CallsRequest, ChallengeResponse, CopyKeyReply, CopyKeyRequest, FollowAck, FollowHello,
-        FollowMode, FollowRequest, ForwardedCall, ForwardedReply, Header, ImageEnd, PushHello,
-        PushRequest, SealedReply, calls_request, calls_response, follow_request, follow_response,
-        push_request, push_response, relay_service_client::RelayServiceClient,
+        CallsRequest, ChallengeResponse, CompactEnd, CompactImage, CopyKeyReply, CopyKeyRequest,
+        FollowAck, FollowHello, FollowMode, FollowRequest, ForwardedCall, ForwardedReply, Header,
+        ImageEnd, PushHello, PushRequest, SealedReply, calls_request, calls_response,
+        follow_request, follow_response, push_request, push_response,
+        relay_service_client::RelayServiceClient,
     },
     signing,
 };
@@ -34,6 +35,7 @@ use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
 use crate::{BoxError, replication, seal::CopyKey, standby};
+use prost::Message;
 
 /// How a pusher runs.
 pub struct Pusher {
@@ -62,6 +64,10 @@ pub struct Pusher {
     /// The copy key's file: once it holds another key (`kernable relay rotate`), the pusher ends
     /// with [`KeyChanged`] so it can start again with it.
     pub copy_key_file: Option<PathBuf>,
+    /// Where it keeps the fresh image it sends for a compaction (`<copy-key>.compact`), sealed
+    /// as sent, until the relay holds it whole: a push that ends halfway goes on from there.
+    /// None: an image cut off is taken anew.
+    pub compact_spool: Option<PathBuf>,
 }
 
 /// The copy key's file holds another key now: start the pusher again with it.
@@ -518,15 +524,38 @@ async fn push_once(pusher: &Pusher, writer: &str) -> Result<(), BoxError> {
             message = from_relay.message() => match message?.and_then(|m| m.msg) {
                 Some(push_response::Msg::Compact(why)) => {
                     if compacting.as_ref().is_none_or(|c| c.0.is_finished()) {
-                        tracing::info!(copy = %pusher.copy, log_bytes = why.log_bytes, image_bytes = why.image_bytes, "the relay asks for a fresh image: compacting the copy");
-                        compacting = Some(AbortOnDrop(tokio::spawn(send_fresh_image(
-                            writer.to_owned(),
-                            pusher.key.clone(),
-                            grant.clone(),
-                            Arc::clone(&pusher.copy_key),
-                            pusher.copy.clone(),
-                            to_relay.clone(),
-                        ))));
+                        let spool = pusher.compact_spool.clone();
+                        let to_relay = to_relay.clone();
+                        let copy = pusher.copy.clone();
+                        let resumable = !why.id.is_empty()
+                            && spool.as_deref().and_then(spool_id).as_deref() == Some(&why.id[..]);
+                        compacting = Some(AbortOnDrop(if resumable {
+                            tracing::info!(copy = %pusher.copy, from = why.from, "the relay holds the fresh image in part: sending the rest");
+                            tokio::spawn(send_rest(
+                                spool.expect("resumable"),
+                                why.from,
+                                copy,
+                                to_relay,
+                            ))
+                        } else {
+                            tracing::info!(copy = %pusher.copy, log_bytes = why.log_bytes, image_bytes = why.image_bytes, "the relay asks for a fresh image: compacting the copy");
+                            tokio::spawn(send_fresh_image(
+                                writer.to_owned(),
+                                pusher.key.clone(),
+                                grant.clone(),
+                                Arc::clone(&pusher.copy_key),
+                                copy,
+                                spool,
+                                to_relay,
+                            ))
+                        }));
+                    }
+                }
+                Some(push_response::Msg::CompactTaken(taken)) => {
+                    if let Some(spool) = &pusher.compact_spool
+                        && spool_id(spool).as_deref() == Some(&taken.id[..])
+                    {
+                        let _ = std::fs::remove_file(spool);
                     }
                 }
                 Some(push_response::Msg::Ack(FollowAck { seq })) => {
@@ -548,16 +577,24 @@ async fn push_once(pusher: &Pusher, writer: &str) -> Result<(), BoxError> {
 }
 
 /// A fresh image of the writer, sealed, to the relay as the image of a compaction
-/// (`compact_image`, `compact_end`): over a stream of its own, so the records go on meanwhile.
+/// (`compact_image`, `compact_end`, under a random ID, each part numbered): over a stream of its
+/// own, so the records go on meanwhile. Each part goes to `spool` first, if given.
 async fn send_fresh_image(
     writer: String,
     key: SigningKey,
     grant: String,
     copy_key: Arc<CopyKey>,
     copy: String,
+    spool: Option<PathBuf>,
     to_relay: mpsc::Sender<PushRequest>,
 ) {
     let sent = async {
+        let mut id = vec![0; 16];
+        getrandom::fill(&mut id).map_err(|_| "no randomness")?;
+        let mut kept = match &spool {
+            Some(path) => Some(Spool::begin(path, &id)?),
+            None => None,
+        };
         let hello = FollowHello {
             key_id: signing::key_id(&key.verifying_key()),
             hash: ZERO.to_vec(),
@@ -577,6 +614,7 @@ async fn send_fresh_image(
             );
         }
         let mut images = crate::seal::Images::default();
+        let mut index = 0;
         loop {
             let Some(mut msg) = from_writer.message().await?.and_then(|m| m.msg) else {
                 return Err("the writer ended the image".into());
@@ -589,19 +627,33 @@ async fn send_fresh_image(
             }
             crate::seal::seal(&copy_key, &mut msg, &mut images);
             let (msg, end) = match msg {
-                follow_response::Msg::Image(batch) => {
-                    (push_request::Msg::CompactImage(batch), None)
-                }
+                follow_response::Msg::Image(batch) => (
+                    push_request::Msg::CompactImage(CompactImage {
+                        id: id.clone(),
+                        index,
+                        batch: Some(batch),
+                    }),
+                    None,
+                ),
                 follow_response::Msg::ImageEnd(end) => {
                     let seq = end.seq;
-                    (push_request::Msg::CompactEnd(end), Some(seq))
+                    (
+                        push_request::Msg::CompactEnd(CompactEnd {
+                            id: id.clone(),
+                            index,
+                            end: Some(end),
+                        }),
+                        Some(seq),
+                    )
                 }
                 _ => unreachable!("matched above"),
             };
-            to_relay
-                .send(PushRequest { msg: Some(msg) })
-                .await
-                .map_err(|_| "the push ended")?;
+            index += 1;
+            let msg = PushRequest { msg: Some(msg) };
+            if let Some(kept) = &mut kept {
+                kept.add(&msg)?;
+            }
+            to_relay.send(msg).await.map_err(|_| "the push ended")?;
             if let Some(seq) = end {
                 return Ok(seq);
             }
@@ -612,6 +664,93 @@ async fn send_fresh_image(
         Err(e) => {
             tracing::warn!(%copy, error = %e, "the fresh image did not reach the relay; it asks again later")
         }
+    }
+}
+
+/// The parts of the fresh image in `spool` from `from` on, to the relay, which holds the ones
+/// before (a push ended halfway).
+async fn send_rest(spool: PathBuf, from: u64, copy: String, to_relay: mpsc::Sender<PushRequest>) {
+    let sent = async {
+        let mut parts = Spool::read(&spool)?;
+        let mut sent = 0;
+        let mut index = 0;
+        while let Some(msg) = parts.next_part()? {
+            if index >= from {
+                to_relay.send(msg).await.map_err(|_| "the push ended")?;
+                sent += 1;
+            }
+            index += 1;
+        }
+        Ok::<_, BoxError>(sent)
+    };
+    match sent.await {
+        Ok(sent) => {
+            tracing::info!(%copy, from, sent, "the rest of the fresh image is at the relay")
+        }
+        Err(e) => {
+            tracing::warn!(%copy, error = %e, "the rest of the fresh image did not reach the relay")
+        }
+    }
+}
+
+/// A fresh image's parts as sent: the image's ID (its length, then it), then each part (its
+/// length, big-endian, then the PushRequest). A part cut off at the end (the pusher stopped while
+/// writing it) is not read.
+struct Spool {
+    file: std::io::BufWriter<std::fs::File>,
+}
+
+/// The ID of the fresh image in `path`, if it holds one.
+fn spool_id(path: &std::path::Path) -> Option<Vec<u8>> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut len = [0u8; 1];
+    std::io::Read::read_exact(&mut file, &mut len).ok()?;
+    let mut id = vec![0; len[0] as usize];
+    std::io::Read::read_exact(&mut file, &mut id).ok()?;
+    Some(id)
+}
+
+impl Spool {
+    fn begin(path: &std::path::Path, id: &[u8]) -> std::io::Result<Spool> {
+        let mut file = std::io::BufWriter::new(std::fs::File::create(path)?);
+        std::io::Write::write_all(&mut file, &[id.len() as u8])?;
+        std::io::Write::write_all(&mut file, id)?;
+        Ok(Spool { file })
+    }
+
+    fn add(&mut self, msg: &PushRequest) -> std::io::Result<()> {
+        let bytes = msg.encode_to_vec();
+        let len = u32::try_from(bytes.len()).map_err(std::io::Error::other)?;
+        std::io::Write::write_all(&mut self.file, &len.to_be_bytes())?;
+        std::io::Write::write_all(&mut self.file, &bytes)?;
+        std::io::Write::flush(&mut self.file)
+    }
+
+    fn read(path: &std::path::Path) -> std::io::Result<SpoolParts> {
+        let mut file = std::io::BufReader::new(std::fs::File::open(path)?);
+        let mut len = [0u8; 1];
+        std::io::Read::read_exact(&mut file, &mut len)?;
+        let mut id = vec![0; len[0] as usize];
+        std::io::Read::read_exact(&mut file, &mut id)?;
+        Ok(SpoolParts { file })
+    }
+}
+
+struct SpoolParts {
+    file: std::io::BufReader<std::fs::File>,
+}
+
+impl SpoolParts {
+    fn next_part(&mut self) -> Result<Option<PushRequest>, BoxError> {
+        let mut len = [0u8; 4];
+        if std::io::Read::read_exact(&mut self.file, &mut len).is_err() {
+            return Ok(None);
+        }
+        let mut bytes = vec![0; u32::from_be_bytes(len) as usize];
+        if std::io::Read::read_exact(&mut self.file, &mut bytes).is_err() {
+            return Ok(None);
+        }
+        Ok(Some(PushRequest::decode(bytes.as_slice())?))
     }
 }
 
@@ -868,6 +1007,44 @@ async fn make_call(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_spool_gives_back_its_image_and_the_parts_written_whole() {
+        let path = std::env::temp_dir().join(format!("kn-spool-{}", std::process::id()));
+        let part = |index: u64| PushRequest {
+            msg: Some(push_request::Msg::CompactImage(CompactImage {
+                id: vec![5; 16],
+                index,
+                batch: None,
+            })),
+        };
+        let mut spool = Spool::begin(&path, &[5; 16]).unwrap();
+        for i in 0..3 {
+            spool.add(&part(i)).unwrap();
+        }
+        drop(spool);
+        assert_eq!(spool_id(&path), Some(vec![5; 16]));
+        let read_all = || {
+            let mut parts = Spool::read(&path).unwrap();
+            let mut got = vec![];
+            while let Some(p) = parts.next_part().unwrap() {
+                got.push(p);
+            }
+            got
+        };
+        assert_eq!(read_all(), [part(0), part(1), part(2)]);
+        // Cut off within the last part (the pusher stopped while writing it): the whole ones.
+        let len = std::fs::metadata(&path).unwrap().len();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(len - 3)
+            .unwrap();
+        assert_eq!(read_all(), [part(0), part(1)]);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(spool_id(&path), None);
+    }
 
     #[tokio::test]
     async fn only_a_readers_writes_pass_the_relay() {
