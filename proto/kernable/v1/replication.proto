@@ -159,6 +159,11 @@ message PushRequest {
     ImageBatch image = 3;
     ImageEnd image_end = 4;
     RecordBatch records = 5;
+    // A fresh image of the same history, which the relay asked for to compact the copy: it
+    // builds a new log beside the copy (this image, then the copy's records after it) and swaps
+    // it in once the copy holds the image's record; the copy goes on as before meanwhile.
+    ImageBatch compact_image = 6;
+    ImageEnd compact_end = 7;
   }
 }
 
@@ -177,7 +182,15 @@ message PushResponse {
     RecordPoint start = 2;
     // Every record up to `seq` is written and synced.
     FollowAck ack = 3;
+    // The copy's log outgrew its image: send a fresh image (PushRequest.compact_image).
+    CompactRequest compact = 4;
   }
+}
+
+// Why the relay asks for a fresh image: its log's size and its image's, in bytes.
+message CompactRequest {
+  uint64 log_bytes = 1;
+  uint64 image_bytes = 2;
 }
 
 message SwitchoverRequest {
@@ -229,6 +242,9 @@ message FollowHello {
   bool reader = 8;
   // A reader of a relay: the copy it follows there. A kernel ignores it.
   string copy = 9;
+  // A full image, whatever seq says (a reader only): a pusher takes one to compact its copy at
+  // the relay, which asked for it (PushResponse.compact).
+  bool image = 10;
 }
 
 message RecordPoint {

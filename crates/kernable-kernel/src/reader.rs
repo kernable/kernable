@@ -448,6 +448,7 @@ async fn follow_once(kernel: &Arc<Kernel>, reader: &Arc<Reader>) -> Result<(), E
         witness_generation: None,
         reader: true,
         copy: reader.copy.clone(),
+        image: false,
     };
     let writer = reader.writer();
     let standby::Opened {

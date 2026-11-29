@@ -72,7 +72,17 @@ pub struct RelayConfig {
     /// none of them.
     pub access: Option<PathBuf>,
     pub tls: Option<RelayTls>,
+    /// `--compact-at`: the least a copy's log holds before the relay compacts it, once it also
+    /// holds twice its image (it asks the pusher for a fresh image and swaps in a log of that
+    /// image and the records after it). None: copies are never compacted.
+    pub compact_at: Option<u64>,
 }
+
+/// `--compact-at` unless given: 256 MiB.
+pub const COMPACT_AT: u64 = 256 * 1024 * 1024;
+
+/// How long the relay waits for the image it asked for before it asks again.
+const COMPACT_ASK_AGAIN: Duration = Duration::from_secs(600);
 
 /// The relay's TLS: its certificate and key (a public CA's, say Let's Encrypt), and, only for
 /// mutual TLS, the CA its clients' certificates must chain to. Without one, any client may
@@ -301,14 +311,18 @@ struct Log {
     head: Point,
     /// Counts the times it began anew (a new image): a reader's stream from an older one ends.
     generation: u64,
+    /// Counts the times its file was replaced, by a new image or a compaction: a reader's stream
+    /// moves to the new file (after a compaction, if it stands at or past its image).
+    layout: u64,
 }
 
 impl Log {
     fn open(dir: &Path) -> Result<Log, BoxError> {
         std::fs::create_dir_all(dir)?;
         let path = dir.join("log");
-        // A new image that did not end is not the copy.
+        // A new image that did not end is not the copy, nor a compaction that did not finish.
         let _ = std::fs::remove_file(dir.join("log.new"));
+        let _ = std::fs::remove_file(dir.join("log.compact"));
         if !path.exists() {
             File::create(&path)?.sync_all()?;
             sync_dir(dir)?;
@@ -328,6 +342,7 @@ impl Log {
             base: Point::zero(),
             head: Point::zero(),
             generation: 0,
+            layout: 0,
         };
         log.points()?;
         Ok(log)
@@ -364,6 +379,15 @@ impl Log {
     /// Whether it holds anything: an image, an emptied copy, or records.
     fn holds(&self) -> bool {
         !self.frames.is_empty()
+    }
+
+    /// The bytes of its image (its frames before the records); 0 for a copy from the first record.
+    fn image_bytes(&self) -> u64 {
+        self.frames
+            .iter()
+            .take_while(|f| f.kind != Kind::Records)
+            .map(|f| (HEADER + f.len as usize) as u64)
+            .sum()
     }
 
     /// The hash of record `seq`, if the copy holds it (or stands on it).
@@ -464,9 +488,11 @@ fn within_limit(dir: &Path, bytes: u64) -> Result<(), Status> {
     }
 }
 
-/// A new image being written, until it ends.
+/// A new image being written, until it ends: `log.new` for a copy that begins anew,
+/// `log.compact` for a compaction.
 struct Image {
     dir: PathBuf,
+    path: PathBuf,
     file: File,
     end: u64,
     frames: Vec<Frame>,
@@ -474,20 +500,56 @@ struct Image {
 
 impl Image {
     fn begin(dir: &Path) -> std::io::Result<Image> {
+        Image::begin_as(dir, "log.new")
+    }
+
+    fn begin_as(dir: &Path, name: &str) -> std::io::Result<Image> {
+        let path = dir.join(name);
         Ok(Image {
             dir: dir.to_owned(),
-            file: File::create(dir.join("log.new"))?,
+            file: OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&path)?,
+            path,
             end: 0,
             frames: Vec::new(),
         })
     }
 
     fn push(&mut self, kind: Kind, seq: u64, msg: &PushRequest) -> Result<(), Status> {
+        self.push_frame(kind, seq, seq, msg)
+    }
+
+    fn push_frame(
+        &mut self,
+        kind: Kind,
+        first: u64,
+        last: u64,
+        msg: &PushRequest,
+    ) -> Result<(), Status> {
         within_limit(&self.dir, self.end + (HEADER + msg.encoded_len()) as u64)?;
-        let frame = append(&mut self.file, self.end, kind, seq, seq, msg).map_err(internal)?;
+        let frame = append(&mut self.file, self.end, kind, first, last, msg).map_err(internal)?;
         self.end += (HEADER + frame.len as usize) as u64;
         self.frames.push(frame);
         Ok(())
+    }
+}
+
+/// A compaction under way: the fresh image being written to `log.compact`, and, once it ended,
+/// where it stands.
+struct Compaction {
+    image: Image,
+    at: Option<Point>,
+    begun: std::time::Instant,
+}
+
+impl Drop for Compaction {
+    fn drop(&mut self) {
+        // Not swapped in (the swap renames it first): gone.
+        let _ = std::fs::remove_file(&self.image.path);
     }
 }
 
@@ -513,6 +575,10 @@ struct Copy {
     /// Per reader key, the generation of the copy it followed last (since the relay started):
     /// a reader of an older one that is ahead of the copy holds records of a copy that is gone.
     followed: Mutex<HashMap<String, u64>>,
+    /// The compaction under way, if any.
+    compaction: Mutex<Option<Compaction>>,
+    /// When the relay last asked the pusher for a fresh image.
+    asked: Mutex<Option<std::time::Instant>>,
 }
 
 /// A copy's pusher and readers as they are connected now (`status.json`, every ten seconds):
@@ -599,9 +665,113 @@ impl Copy {
         log.end = image.end;
         log.frames = image.frames;
         log.generation += 1;
+        log.layout += 1;
         log.points()?;
         self.tell(&log);
+        drop(log);
+        // A compaction of the copy that is gone compacts nothing.
+        *self.compacting() = None;
         Ok(())
+    }
+
+    fn compacting(&self) -> std::sync::MutexGuard<'_, Option<Compaction>> {
+        self.compaction
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether to ask the pusher for a fresh image now: the log holds at least `at` bytes and
+    /// twice its image, no compaction is under way, and none was asked for lately. The sizes,
+    /// if so.
+    fn should_compact(&self, at: Option<u64>) -> Option<(u64, u64)> {
+        let at = at?;
+        let (log_bytes, image_bytes) = {
+            let log = self.log();
+            (log.end, log.image_bytes())
+        };
+        if log_bytes < at || log_bytes < 2 * image_bytes {
+            return None;
+        }
+        {
+            let mut compacting = self.compacting();
+            match compacting.as_ref() {
+                // Stuck (its image never came whole, or the copy never reached it): dropped.
+                Some(c) if c.begun.elapsed() >= COMPACT_ASK_AGAIN => *compacting = None,
+                Some(_) => return None,
+                None => {}
+            }
+        }
+        let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        if asked.is_some_and(|t| t.elapsed() < COMPACT_ASK_AGAIN) {
+            return None;
+        }
+        *asked = Some(std::time::Instant::now());
+        Some((log_bytes, image_bytes))
+    }
+
+    /// Swaps the compacted log in, if its image ended and the copy holds the image's record: the
+    /// copy's records after it go to `log.compact` first (under the log's lock, so nothing comes
+    /// between), then it replaces `log`. True if it did.
+    fn finish_compaction(&self) -> Result<bool, BoxError> {
+        let mut compacting = self.compacting();
+        let Some(at) = compacting.as_ref().and_then(|c| c.at.clone()) else {
+            return Ok(false);
+        };
+        let mut log = self.log();
+        if log.head.seq < at.seq {
+            return Ok(false);
+        }
+        let compaction = compacting.as_mut().expect("checked above");
+        if at.seq < log.base.seq || log.hash_at(at.seq)?.as_ref() != Some(&at.hash) {
+            // The image is not of this copy's history (it began anew meanwhile): nothing to do.
+            tracing::warn!(copy = %log.dir.display(), at = at.seq, "the fresh image does not stand on the copy: no compaction");
+            *compacting = None;
+            return Ok(false);
+        }
+        let from = log
+            .frames
+            .partition_point(|f| f.kind != Kind::Records || f.last <= at.seq);
+        let mut next = at.seq + 1;
+        for frame in &log.frames[from..] {
+            let Some(push_request::Msg::Records(mut batch)) = read_frame(&log.file, frame)?.msg
+            else {
+                return Err("a record frame holds no records".into());
+            };
+            batch.records.retain(|r| r.seq > at.seq);
+            let (Some(first), Some(last)) = (
+                batch.records.first().map(|r| r.seq),
+                batch.records.last().map(|r| r.seq),
+            ) else {
+                continue;
+            };
+            if first != next {
+                return Err(format!("the copy's records skip from {next} to {first}").into());
+            }
+            next = last + 1;
+            let msg = PushRequest {
+                msg: Some(push_request::Msg::Records(batch)),
+            };
+            compaction
+                .image
+                .push_frame(Kind::Records, first, last, &msg)
+                .map_err(|s| s.message().to_owned())?;
+        }
+        let image = &compaction.image;
+        image.file.sync_all()?;
+        let path = log.dir.join("log");
+        std::fs::rename(&image.path, &path)?;
+        sync_dir(&log.dir)?;
+        let before = log.end;
+        log.file = OpenOptions::new().read(true).append(true).open(&path)?;
+        log.end = image.end;
+        log.frames = std::mem::take(&mut compacting.as_mut().expect("checked above").image.frames);
+        log.layout += 1;
+        log.points()?;
+        tracing::info!(copy = %log.dir.display(), at = at.seq, before, after = log.end, "the copy is compacted: its image and the records after it");
+        self.tell(&log);
+        drop(log);
+        *compacting = None;
+        Ok(true)
     }
 }
 
@@ -749,6 +919,8 @@ impl Relay {
             keys: Mutex::default(),
             who: Mutex::default(),
             followed: Mutex::default(),
+            compaction: Mutex::default(),
+            asked: Mutex::default(),
             served: AtomicU64::new(
                 std::fs::read_to_string(dir.join("served"))
                     .ok()
@@ -957,6 +1129,15 @@ async fn push(
     .await?;
     let mut image: Option<Image> = None;
     let dir = copy.log().dir.clone();
+    // A compaction this pusher did not finish ends with it.
+    struct EndCompaction(Arc<Copy>);
+    impl Drop for EndCompaction {
+        fn drop(&mut self) {
+            *self.0.compacting() = None;
+        }
+    }
+    let _end_compaction = EndCompaction(Arc::clone(&copy));
+    ask_to_compact(&relay, &copy, out).await?;
     while let Some(message) = inbound.message().await? {
         copy.heard(match &message.msg {
             Some(push_request::Msg::Records(batch)) => Some(batch.head),
@@ -1001,19 +1182,66 @@ async fn push(
                 tracing::info!(copy = %copy.name, at = seq, "the copy begins anew");
                 Some(seq)
             }
+            Some(push_request::Msg::CompactImage(batch)) => {
+                let mut compacting = copy.compacting();
+                if compacting.is_none() {
+                    tracing::info!(copy = %copy.name, "a fresh image for compacting the copy begins");
+                    *compacting = Some(Compaction {
+                        image: Image::begin_as(&dir, "log.compact").map_err(internal)?,
+                        at: None,
+                        begun: std::time::Instant::now(),
+                    });
+                }
+                let compaction = compacting.as_mut().expect("begun above");
+                if compaction.at.is_some() {
+                    return Err(Status::invalid_argument(
+                        "a compaction's image after its end",
+                    ));
+                }
+                let msg = PushRequest {
+                    msg: Some(push_request::Msg::Image(batch)),
+                };
+                compaction.image.push(Kind::Image, 0, &msg)?;
+                None
+            }
+            Some(push_request::Msg::CompactEnd(end)) => {
+                {
+                    let mut compacting = copy.compacting();
+                    let Some(compaction) = compacting.as_mut().filter(|c| c.at.is_none()) else {
+                        return Err(Status::invalid_argument(
+                            "a compaction's end without its image",
+                        ));
+                    };
+                    let at = Point {
+                        seq: end.seq,
+                        hash: end.hash.clone(),
+                    };
+                    let seq = end.seq;
+                    let msg = PushRequest {
+                        msg: Some(push_request::Msg::ImageEnd(end)),
+                    };
+                    compaction.image.push(Kind::End, seq, &msg)?;
+                    tracing::info!(copy = %copy.name, at = seq, "the fresh image ended: the copy is compacted once it holds its record");
+                    compaction.at = Some(at);
+                }
+                finish_compaction(&copy).await?;
+                None
+            }
             Some(push_request::Msg::Records(batch)) if image.is_none() => {
                 if batch.records.is_empty() {
                     None
                 } else {
-                    let copy = Arc::clone(&copy);
+                    let adding = Arc::clone(&copy);
                     let seq = tokio::task::spawn_blocking(move || {
-                        let mut log = copy.log();
+                        let mut log = adding.log();
                         let seq = log.add(batch)?;
-                        copy.tell(&log);
+                        adding.tell(&log);
                         Ok::<_, Status>(seq)
                     })
                     .await
                     .map_err(internal)??;
+                    finish_compaction(&copy).await?;
+                    ask_to_compact(&relay, &copy, out).await?;
                     Some(seq)
                 }
             }
@@ -1030,13 +1258,45 @@ async fn push(
     Ok(())
 }
 
+/// Asks the copy's pusher for a fresh image, if the copy should be compacted now.
+async fn ask_to_compact(relay: &Relay, copy: &Arc<Copy>, out: &PushOut) -> Result<(), Status> {
+    if let Some((log_bytes, image_bytes)) = copy.should_compact(relay.config.compact_at) {
+        tracing::info!(copy = %copy.name, log_bytes, image_bytes, "the copy outgrew its image: asking the pusher for a fresh one");
+        say(
+            out,
+            push_response::Msg::Compact(kernable_core::proto::CompactRequest {
+                log_bytes,
+                image_bytes,
+            }),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// [`Copy::finish_compaction`] off the async threads; a compaction that fails is dropped (the
+/// copy goes on as it was) and asked for again later.
+async fn finish_compaction(copy: &Arc<Copy>) -> Result<(), Status> {
+    let copy = Arc::clone(copy);
+    tokio::task::spawn_blocking(move || {
+        if let Err(e) = copy.finish_compaction() {
+            tracing::warn!(copy = %copy.name, error = %e, "compacting the copy failed: it goes on as it was");
+            *copy.compacting() = None;
+        }
+    })
+    .await
+    .map_err(internal)
+}
+
 /// Whether `message` carries nothing in plain but positions, hashes and sizes.
 fn sealed(message: &PushRequest) -> bool {
     match &message.msg {
-        Some(push_request::Msg::Image(b)) => {
+        Some(push_request::Msg::Image(b) | push_request::Msg::CompactImage(b)) => {
             b.records.is_empty() && b.vault.is_empty() && b.files.is_empty() && !b.sealed.is_empty()
         }
-        Some(push_request::Msg::ImageEnd(e)) => !e.sealed.is_empty(),
+        Some(push_request::Msg::ImageEnd(e) | push_request::Msg::CompactEnd(e)) => {
+            !e.sealed.is_empty()
+        }
         Some(push_request::Msg::Records(b)) => {
             b.vault.is_empty()
                 && b.files.is_empty()
@@ -1328,7 +1588,7 @@ async fn follow(
     let mut changed = copy.changed.subscribe();
 
     // Where the reader stands against the copy.
-    let (file, generation, all, base, head) = {
+    let (mut file, generation, mut layout, all, base, head) = {
         let log = copy.log();
         if !log.holds() {
             return Err(Status::unavailable(format!(
@@ -1339,6 +1599,7 @@ async fn follow(
         (
             Arc::new(log.file.try_clone().map_err(internal)?),
             log.generation,
+            log.layout,
             log.frames.clone(),
             log.base.clone(),
             log.head.clone(),
@@ -1442,6 +1703,21 @@ async fn follow(
                     "the copy {} began anew: follow it again",
                     copy.name
                 )));
+            }
+            if log.layout != layout {
+                // Compacted: the same records from the new file on, for a reader at or past its
+                // image; one behind it follows again and gets the image.
+                if sent < log.base.seq {
+                    return Err(Status::unavailable(format!(
+                        "the copy {} was compacted past this reader: follow it again",
+                        copy.name
+                    )));
+                }
+                file = Arc::new(log.file.try_clone().map_err(internal)?);
+                layout = log.layout;
+                next = log
+                    .frames
+                    .partition_point(|f| f.kind != Kind::Records || f.last <= sent);
             }
             (
                 log.frames[next.min(log.frames.len())..].to_vec(),
@@ -1853,6 +2129,8 @@ mod tests {
                 served: AtomicU64::new(0),
                 who: Mutex::default(),
                 followed: Mutex::default(),
+                compaction: Mutex::default(),
+                asked: Mutex::default(),
             }
         };
         copy.log().add(batch(1, 4)).unwrap();
@@ -1886,6 +2164,118 @@ mod tests {
         let log = Log::open(&d).unwrap();
         assert_eq!((log.base.seq, log.head.seq), (10, 12));
         assert_eq!(log.hash_at(10).unwrap(), Some(vec![10; 32]));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    fn copy_in(d: &Path) -> Copy {
+        let log = Log::open(d).unwrap();
+        let (changed, _) = watch::channel((0, 0));
+        Copy {
+            name: "c".into(),
+            log: Mutex::new(log),
+            pushing: AtomicBool::new(false),
+            writer: Mutex::default(),
+            changed,
+            calls: Mutex::default(),
+            pending: Mutex::default(),
+            keys: Mutex::default(),
+            served: AtomicU64::new(0),
+            who: Mutex::default(),
+            followed: Mutex::default(),
+            compaction: Mutex::default(),
+            asked: Mutex::default(),
+        }
+    }
+
+    /// A compaction's image at `seq`, ended.
+    fn compaction_at(d: &Path, seq: u64, hash: Vec<u8>) -> Compaction {
+        let mut image = Image::begin_as(d, "log.compact").unwrap();
+        let msg = |m| PushRequest { msg: Some(m) };
+        image
+            .push(
+                Kind::Image,
+                0,
+                &msg(push_request::Msg::Image(ImageBatch::default())),
+            )
+            .unwrap();
+        image
+            .push(
+                Kind::End,
+                seq,
+                &msg(push_request::Msg::ImageEnd(ImageEnd {
+                    sealed: Vec::new(),
+                    seq,
+                    hash: hash.clone(),
+                })),
+            )
+            .unwrap();
+        Compaction {
+            image,
+            at: Some(Point { seq, hash }),
+            begun: std::time::Instant::now(),
+        }
+    }
+
+    #[test]
+    fn a_compaction_swaps_in_its_image_and_the_records_after_it_once_the_copy_holds_them() {
+        let d = dir("compact");
+        let copy = copy_in(&d);
+        copy.log().add(batch(1, 4)).unwrap();
+        copy.log().add(batch(5, 8)).unwrap();
+        // The image stands on record 10, which the copy does not hold yet: nothing changes.
+        *copy.compacting() = Some(compaction_at(&d, 10, vec![10; 32]));
+        assert!(!copy.finish_compaction().unwrap());
+        assert_eq!(copy.log().layout, 0);
+        copy.log().add(batch(9, 12)).unwrap();
+        assert!(copy.finish_compaction().unwrap());
+        {
+            let log = copy.log();
+            assert_eq!((log.base.seq, log.head.seq), (10, 12));
+            assert_eq!((log.generation, log.layout), (0, 1), "the same history");
+            // Its image, its end, then 11 and 12 from the batch 9..12.
+            let records: Vec<_> = log
+                .frames
+                .iter()
+                .filter(|f| f.kind == Kind::Records)
+                .collect();
+            assert_eq!(records.len(), 1);
+            assert_eq!((records[0].first, records[0].last), (11, 12));
+        }
+        assert!(copy.compacting().is_none());
+        assert!(!d.join("log.compact").exists());
+        // It goes on, and opens as it is.
+        copy.log().add(batch(13, 13)).unwrap();
+        let log = Log::open(&d).unwrap();
+        assert_eq!((log.base.seq, log.head.seq), (10, 13));
+        assert_eq!(log.hash_at(12).unwrap(), Some(vec![12; 32]));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_compaction_whose_image_is_not_of_the_copy_is_dropped() {
+        let d = dir("compact-other");
+        let copy = copy_in(&d);
+        copy.log().add(batch(1, 4)).unwrap();
+        *copy.compacting() = Some(compaction_at(&d, 3, vec![99; 32]));
+        assert!(!copy.finish_compaction().unwrap());
+        assert!(copy.compacting().is_none());
+        assert!(!d.join("log.compact").exists());
+        let log = copy.log();
+        assert_eq!((log.base.seq, log.layout), (0, 0));
+        drop(log);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_copy_is_compacted_from_its_size_on_once_it_holds_twice_its_image() {
+        let d = dir("compact-when");
+        let copy = copy_in(&d);
+        copy.log().add(batch(1, 4)).unwrap();
+        let size = copy.log().end;
+        assert_eq!(copy.should_compact(None), None, "off");
+        assert_eq!(copy.should_compact(Some(size + 1)), None, "too small");
+        assert_eq!(copy.should_compact(Some(size)), Some((size, 0)));
+        assert_eq!(copy.should_compact(Some(size)), None, "asked lately");
         let _ = std::fs::remove_dir_all(d);
     }
 

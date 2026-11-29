@@ -151,10 +151,29 @@ refused (`RESOURCE_EXHAUSTED`), the copy stops following and its readers go unre
 limit rises. The relay writes the bytes it sent to the copy's readers to `served` every ten
 seconds, and beside it `status.json`: the copy's head, its pusher (key, since when), each
 reader's stream (key, the newest record sent to it, since when) and the keys it refused within the
-last hour (key, when, why; a key's signature proves it, so only a key's holder appears there). Nothing of a record's content. A copy's log is never compacted: it grows with what the writer writes.
+last hour (key, when, why; a key's signature proves it, so only a key's holder appears there). Nothing of a record's content.
 
 The log only ever grows at its end, sealed, so it can be backed up by copying its new bytes as
 they come, without the copy key and without a stop.
+
+### Compaction
+
+A copy's log holds the writer's whole history since the copy began, so it outgrows the state it
+describes, and a new reader would replay all of it. Once a log holds at least `--compact-at`
+bytes (256 MiB by default) and twice its image, the relay compacts it:
+
+1. It asks the copy's pusher for a fresh image. The pusher takes one from the writer over a
+   stream of its own, seals it and sends it; the records go on meanwhile.
+2. The relay writes the image to `log.compact` beside the log. Once the copy holds the image's
+   record, it adds the copy's records after it and swaps the file in place of `log`.
+3. Readers that follow go on record by record from the new file, without starting over. A new
+   reader, or one behind the image, starts from the image and takes the records after it.
+
+The copy keeps its history (the same records, checked against the same checkpoints); only what
+lies before the image is gone from the relay. A compaction that does not finish (the pusher went
+away, the relay stopped) is dropped and asked for again later; until then the copy goes on as it
+was. A backup of the copy begins a new generation with the new file. `--compact-at off` turns it
+off.
 
 ## 3. The pusher, beside the writer
 

@@ -561,6 +561,7 @@ async fn follow_once(
         rewind_points: Vec::new(),
         witness_generation: None,
         copy: String::new(),
+        image: false,
     })))
     .await?;
     let mut request = Request::new(ReceiverStream::new(rx));

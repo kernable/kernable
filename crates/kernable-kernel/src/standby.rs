@@ -974,6 +974,7 @@ async fn follow_once_with(
         } else {
             String::new()
         },
+        image: false,
     };
     let Opened {
         tx,

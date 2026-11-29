@@ -482,6 +482,8 @@ async fn push_once(pusher: &Pusher, writer: &str) -> Result<(), BoxError> {
     }
     // The batches of the image under way, for sealing.
     let mut images = crate::seal::Images::default();
+    // A fresh image the relay asked for, on its way to it beside the records.
+    let mut compacting: Option<AbortOnDrop> = None;
     loop {
         tokio::select! {
             message = from_writer.message() => match message?.and_then(|m| m.msg) {
@@ -514,6 +516,19 @@ async fn push_once(pusher: &Pusher, writer: &str) -> Result<(), BoxError> {
                 None => return Ok(()),
             },
             message = from_relay.message() => match message?.and_then(|m| m.msg) {
+                Some(push_response::Msg::Compact(why)) => {
+                    if compacting.as_ref().is_none_or(|c| c.0.is_finished()) {
+                        tracing::info!(copy = %pusher.copy, log_bytes = why.log_bytes, image_bytes = why.image_bytes, "the relay asks for a fresh image: compacting the copy");
+                        compacting = Some(AbortOnDrop(tokio::spawn(send_fresh_image(
+                            writer.to_owned(),
+                            pusher.key.clone(),
+                            grant.clone(),
+                            Arc::clone(&pusher.copy_key),
+                            pusher.copy.clone(),
+                            to_relay.clone(),
+                        ))));
+                    }
+                }
                 Some(push_response::Msg::Ack(FollowAck { seq })) => {
                     if to_writer
                         .send(FollowRequest {
@@ -528,6 +543,74 @@ async fn push_once(pusher: &Pusher, writer: &str) -> Result<(), BoxError> {
                 Some(_) => {}
                 None => return Err("the relay ended the push".into()),
             },
+        }
+    }
+}
+
+/// A fresh image of the writer, sealed, to the relay as the image of a compaction
+/// (`compact_image`, `compact_end`): over a stream of its own, so the records go on meanwhile.
+async fn send_fresh_image(
+    writer: String,
+    key: SigningKey,
+    grant: String,
+    copy_key: Arc<CopyKey>,
+    copy: String,
+    to_relay: mpsc::Sender<PushRequest>,
+) {
+    let sent = async {
+        let hello = FollowHello {
+            key_id: signing::key_id(&key.verifying_key()),
+            hash: ZERO.to_vec(),
+            protocol: kernable_core::PROTOCOL,
+            reader: true,
+            image: true,
+            ..Default::default()
+        };
+        let standby::Opened {
+            tx: _to_writer,
+            inbound: mut from_writer,
+            start,
+        } = standby::open_stream(&writer, &key, &grant, hello, PING, None).await?;
+        if start.mode() != FollowMode::Image {
+            return Err::<u64, BoxError>(
+                format!("the writer answered {:?}, not an image", start.mode()).into(),
+            );
+        }
+        let mut images = crate::seal::Images::default();
+        loop {
+            let Some(mut msg) = from_writer.message().await?.and_then(|m| m.msg) else {
+                return Err("the writer ended the image".into());
+            };
+            if !matches!(
+                msg,
+                follow_response::Msg::Image(_) | follow_response::Msg::ImageEnd(_)
+            ) {
+                continue;
+            }
+            crate::seal::seal(&copy_key, &mut msg, &mut images);
+            let (msg, end) = match msg {
+                follow_response::Msg::Image(batch) => {
+                    (push_request::Msg::CompactImage(batch), None)
+                }
+                follow_response::Msg::ImageEnd(end) => {
+                    let seq = end.seq;
+                    (push_request::Msg::CompactEnd(end), Some(seq))
+                }
+                _ => unreachable!("matched above"),
+            };
+            to_relay
+                .send(PushRequest { msg: Some(msg) })
+                .await
+                .map_err(|_| "the push ended")?;
+            if let Some(seq) = end {
+                return Ok(seq);
+            }
+        }
+    };
+    match sent.await {
+        Ok(seq) => tracing::info!(%copy, record = seq, "the fresh image is at the relay"),
+        Err(e) => {
+            tracing::warn!(%copy, error = %e, "the fresh image did not reach the relay; it asks again later")
         }
     }
 }

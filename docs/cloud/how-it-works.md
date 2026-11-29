@@ -130,8 +130,11 @@ readers follow it as before. The backups are sealed like the copy.
 
 ### Limits
 
-A copy keeps everything its writer wrote; it is not compacted, since kernable cannot read it. Its
-size is capped by your plan. At the cap, the copy stops following and its readers report
+A copy holds your writer's state as an image plus the records written since. Once its log is at
+least 256 MiB and twice its image, the relay asks your pusher for a fresh image and swaps in a
+log of that image and the records after it: kernable never reads it, your pusher seals the
+image like everything else, and readers that follow go on without starting over. Its size is
+capped by your plan. At the cap, the copy stops following and its readers report
 themselves not ready, until the plan or the cap changes; the writer is not affected.
 
 ### What stays yours

@@ -123,7 +123,7 @@ Keys and trust:
                                           kernels (--witness-generation); a witness that replaces
                                           a lost one gets a higher one, and kernels that have seen
                                           it ignore older witnesses.
-  kernable relay --dir <dir> (--allow-push <key.pub>[,<key.pub>] [--allow-read <key.pub>[,<key.pub>]] | --access <file>) [--listen <addr>] [--tls-...]
+  kernable relay --dir <dir> (--allow-push <key.pub>[,<key.pub>] [--allow-read <key.pub>[,<key.pub>]] | --access <file>) [--listen <addr>] [--tls-...] [--compact-at <bytes>|off]
                                           Runs a relay: it keeps copies of writers' records in
                                           <dir> (one directory per copy), taken from pushers whose
                                           keys --allow-push names (kernable push), and serves each
@@ -142,6 +142,12 @@ Keys and trust:
                                           a public CA's certificate serves clients with no
                                           certificate of their own, who reach it as
                                           https://<host>:<port>; --tls-client-ca adds mutual TLS).
+                                          A copy whose log holds at least --compact-at bytes
+                                          (256 MiB by default) and twice its image is compacted:
+                                          the relay asks its pusher for a fresh image of the
+                                          writer and swaps in a log of that image and the records
+                                          after it; readers following it go on record by record,
+                                          new ones start from the image. off: never.
   kernable approve <root.key> <copy> <instance.pub|ID> [--out <file>]
                                           The root key's approval that the kernel's key may write
                                           the copy's partition (<copy>.approval by default), for a
@@ -1663,9 +1669,20 @@ async fn run_relay(flags: &[&str]) -> ExitCode {
                 "--tls-cert",
                 "--tls-key",
                 "--tls-client-ca",
+                "--compact-at",
             ],
         )?;
         let one = |flag: &str| values.get(flag).and_then(|v| v.last().copied());
+        let compact_at = match one("--compact-at") {
+            None => Some(relay::COMPACT_AT),
+            Some("off") => None,
+            Some(n) => Some(
+                n.parse::<u64>()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or("--compact-at takes a number of bytes (at least 1) or off")?,
+            ),
+        };
         let access = one("--access").map(std::path::PathBuf::from);
         if let Some(a) = &access {
             relay::Access::read(a).map_err(boxed)?;
@@ -1703,6 +1720,7 @@ async fn run_relay(flags: &[&str]) -> ExitCode {
             pushers,
             access,
             tls,
+            compact_at,
         })
     })();
     let config = match parsed {

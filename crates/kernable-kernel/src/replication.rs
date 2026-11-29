@@ -933,7 +933,9 @@ async fn run(
 
     // Where the standby stands against this log.
     let head = kernel.store.record_head().map_err(internal)?;
+    // A reader that asks for a full image (a pusher compacting its copy) gets one.
     let (mut mode, mut message) = match kernel.store.record_hash_at(hello.seq).map_err(internal)? {
+        _ if hello.image && reader => (FollowMode::Image, String::new()),
         Some(hash) if hash == hello.hash => (FollowMode::Follow, String::new()),
         Some(_) => (
             FollowMode::Diverged,

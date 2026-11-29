@@ -37,8 +37,10 @@ includes; usage is reported to billing every hour.
 
 ## A copy's limit
 
-A copy keeps everything its writer wrote: kernable cannot compact what it cannot read. Each copy
-has a cap. A push that would grow it beyond the cap is refused: the copy stops following, and its
+A copy holds an image of your writer and the records written since; once its log outgrows the
+image (at least 256 MiB and twice the image), your pusher sends a fresh image, sealed, and the
+relay starts the copy's log from it, so a copy grows with your state rather than with its whole
+history. Each copy has a cap. A push that would grow it beyond the cap is refused: the copy stops following, and its
 readers report themselves not ready (`/ready` answers 503) until the cap rises. Your writer and
 your application are not affected.
 

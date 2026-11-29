@@ -992,6 +992,7 @@ async fn partitions_ask_each_other_through_a_relay() {
         pushers: vec![id(&key(90))],
         access: None,
         tls: None,
+        compact_at: None,
     };
     tokio::spawn(async move { relay::run(config).await.unwrap() });
     wait_for(&relay_addr).await;

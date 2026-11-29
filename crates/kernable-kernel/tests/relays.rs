@@ -144,6 +144,24 @@ async fn start_relay(dir: &Path) -> String {
         pushers: vec![id(&key(90))],
         access: None,
         tls: None,
+        compact_at: None,
+    };
+    tokio::spawn(async move { relay::run(config).await.unwrap() });
+    wait_for(&listen).await;
+    listen
+}
+
+/// The relay in `dir` as [`start_relay`] starts it, compacting copies from `compact_at` bytes.
+async fn start_compacting_relay(dir: &Path, compact_at: u64) -> String {
+    let listen = format!("unix:{}", dir.join("relay.sock").display());
+    let config = relay::RelayConfig {
+        listen: listen.clone(),
+        dir: dir.join("copies"),
+        readers: readers(),
+        pushers: vec![id(&key(90))],
+        access: None,
+        tls: None,
+        compact_at: Some(compact_at),
     };
     tokio::spawn(async move { relay::run(config).await.unwrap() });
     wait_for(&listen).await;
@@ -684,6 +702,7 @@ async fn a_shared_relay_keeps_each_customers_copy_to_its_own_pushers_and_readers
         pushers: Vec::new(),
         access: Some(dir.0.join("access.toml")),
         tls: None,
+        compact_at: None,
     };
     tokio::spawn(async move { relay::run(config).await.unwrap() });
     wait_for(&listen).await;
@@ -738,6 +757,7 @@ async fn a_relay_over_tls_needs_no_client_certificates() {
             key: certs.join("kernel.tls.key"),
             client_ca: None,
         }),
+        compact_at: None,
     };
     tokio::spawn(async move { relay::run(open_relay).await.unwrap() });
     wait_for(&listen).await;
@@ -784,6 +804,7 @@ async fn a_relay_over_tls_needs_no_client_certificates() {
             key: certs.join("kernel.tls.key"),
             client_ca: Some(certs.join("ca.tls.crt")),
         }),
+        compact_at: None,
     };
     tokio::spawn(async move { relay::run(strict_relay).await.unwrap() });
     wait_for(&strict).await;
@@ -1036,6 +1057,7 @@ async fn a_refused_reader_says_so_once_and_follows_once_let_in() {
         pushers: Vec::new(),
         access: Some(dir.0.join("access.toml")),
         tls: None,
+        compact_at: None,
     };
     tokio::spawn(async move { relay::run(config).await.unwrap() });
     wait_for(&listen).await;
@@ -1257,6 +1279,7 @@ async fn streams_end_once_their_copy_leaves_the_access_file() {
         pushers: Vec::new(),
         access: Some(dir.0.join("access.toml")),
         tls: None,
+        compact_at: None,
     };
     tokio::spawn(async move { relay::run(relay_config).await.unwrap() });
     wait_for(&listen).await;
@@ -1319,6 +1342,7 @@ async fn stopped_and_revoked_keys_are_refused_on_the_streams_they_hold() {
         pushers: Vec::new(),
         access: Some(dir.0.join("access.toml")),
         tls: None,
+        compact_at: None,
     };
     tokio::spawn(async move { relay::run(relay_config).await.unwrap() });
     wait_for(&listen).await;
@@ -1417,6 +1441,7 @@ async fn a_kernel_becomes_the_writer_of_its_copy_once_the_relay_takes_its_pusher
         pushers: Vec::new(),
         access: Some(dir.0.join("access.toml")),
         tls: None,
+        compact_at: None,
     };
     tokio::spawn(async move { relay::run(relay_config).await.unwrap() });
     wait_for(&listen).await;
@@ -1553,6 +1578,7 @@ async fn a_new_reader_gets_the_copy_key_sealed_to_its_key_by_its_grant() {
         pushers: vec![id(&key(3))],
         access: None,
         tls: None,
+        compact_at: None,
     };
     tokio::spawn(async move { relay::run(relay_config).await.unwrap() });
     wait_for(&listen).await;
@@ -1689,6 +1715,7 @@ async fn a_rotated_copy_key_reaches_granted_readers_and_the_copy_begins_anew_und
         pushers: vec![id(&key(3))],
         access: None,
         tls: None,
+        compact_at: None,
     };
     tokio::spawn(async move { relay::run(relay_config).await.unwrap() });
     wait_for(&listen).await;
@@ -1777,4 +1804,85 @@ async fn a_rotated_copy_key_reaches_granted_readers_and_the_copy_begins_anew_und
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relay_compacts_a_copy_that_outgrew_its_image_and_its_readers_go_on() {
+    let dir = Dir::new("relays-compact");
+    let writer_config = config(&dir.0, "writer", 3);
+    let writer = open(&writer_config).await;
+    grant_defaults(&writer);
+    start_worker(writer_config.listen.clone(), TestWorker::honest()).await;
+    for i in 0..5 {
+        submit(&writer_config.listen, place(i)).await.unwrap();
+    }
+    let relay = start_compacting_relay(&dir.0, 40_000).await;
+    let _pusher = start_pusher(&dir.0, &writer_config.listen, &relay, "shop");
+    let live = start_reader(&reader_config(&dir.0, "live", 21, &relay, "shop")).await;
+    let at = held(&writer);
+    until_async("the reader holds the first records", async || {
+        held(&live) >= at
+    })
+    .await;
+    // Its stream, as the relay's status names it (every ten seconds): the same one after the
+    // compaction, so it never followed anew.
+    let status = dir.0.join("copies/shop/status.json");
+    let reader_key = id(&key(71));
+    let stream_of = |after: i64| -> Option<i64> {
+        let s: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&status).ok()?).ok()?;
+        if s["written_at"].as_i64()? <= after {
+            return None;
+        }
+        let readers = s["readers"].as_array()?;
+        let mine: Vec<_> = readers.iter().filter(|r| r["key"] == reader_key).collect();
+        (mine.len() == 1).then(|| mine[0]["since"].as_i64())?
+    };
+    // status.json comes every ten seconds: longer than `until` waits.
+    let status_after = async |after: i64| {
+        for _ in 0..250 {
+            if let Some(since) = stream_of(after) {
+                return since;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("no status.json naming the reader after {after}");
+    };
+    let since = status_after(0).await;
+
+    // The copy grows past 40 kB, from its first record (no image yet): the relay asks for a
+    // fresh image and swaps in a log of it and the records after it.
+    let log = dir.0.join("copies/shop/log");
+    let compacted = || std::fs::read(&log).is_ok_and(|b| b.len() > 4 && b[4] == 1);
+    let mut i = 5;
+    while !compacted() {
+        assert!(i < 2_000, "no compaction after {i} commands");
+        submit(&writer_config.listen, place(i)).await.unwrap();
+        i += 1;
+    }
+    assert!(!dir.0.join("copies/shop/log.compact").exists());
+
+    // The reader that followed meanwhile goes on, record by record, without starting over.
+    for j in i..i + 20 {
+        submit(&writer_config.listen, place(j)).await.unwrap();
+    }
+    let at = held(&writer);
+    until_async("the following reader holds every record", async || {
+        held(&live) >= at
+    })
+    .await;
+    assert!(Arc::strong_count(&live) > 1, "the reader still runs");
+    assert_eq!(
+        status_after(now()).await,
+        since,
+        "the reader's stream went on"
+    );
+
+    // A new reader starts from the fresh image and the records after it.
+    let fresh = start_reader(&reader_config(&dir.0, "fresh", 22, &relay, "shop")).await;
+    until_async("a new reader holds every record", async || {
+        held(&fresh) >= at
+    })
+    .await;
+    assert_eq!(held(&fresh), held(&live));
 }
