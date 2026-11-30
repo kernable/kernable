@@ -421,7 +421,7 @@ dependencies = [
 
 [[package]]
 name = "concepts"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "kernable-sdk",
  "serde",
@@ -1021,7 +1021,7 @@ dependencies = [
 
 [[package]]
 name = "getting-started"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "kernable-sdk",
  "serde",
@@ -1602,7 +1602,7 @@ dependencies = [
 
 [[package]]
 name = "kernable-bench"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "ed25519-dalek",
  "getrandom 0.3.4",
@@ -1618,7 +1618,7 @@ dependencies = [
 
 [[package]]
 name = "kernable-core"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "ed25519-dalek",
  "getrandom 0.3.4",
@@ -1640,7 +1640,7 @@ dependencies = [
 
 [[package]]
 name = "kernable-kernel"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "aes-gcm",
  "chacha20poly1305",
@@ -1675,7 +1675,7 @@ dependencies = [
 
 [[package]]
 name = "kernable-kit"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "argon2",
  "axum",
@@ -1701,7 +1701,7 @@ dependencies = [
 
 [[package]]
 name = "kernable-sdk"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "ed25519-dalek",
  "getrandom 0.3.4",
@@ -1720,7 +1720,7 @@ dependencies = [
 
 [[package]]
 name = "kernable-sdk-macros"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1729,7 +1729,7 @@ dependencies = [
 
 [[package]]
 name = "kernable-soak"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "ed25519-dalek",
  "kernable-core",
@@ -1747,7 +1747,7 @@ dependencies = [
 
 [[package]]
 name = "kernable-store"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -3168,7 +3168,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "shop"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "axum",
  "kernable-kit",
