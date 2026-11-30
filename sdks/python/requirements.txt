@@ -1,2 +1,2 @@
-grpcio-tools>=1.85.1,<1.86  # the stubs need grpcio at this version: raise with pyproject.toml's grpcio floor
+grpcio-tools==1.85.0  # exactly pyproject.toml's grpcio floor: the stubs need grpcio at this version, to the patch
 cryptography>=43
