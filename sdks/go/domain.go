@@ -121,13 +121,18 @@ type CommandSchema struct {
 	// The command type within its domain, unqualified.
 	Type  string
 	vault vaultFields
+	tool  *ToolOptions
 }
 
-// Command declares which fields of commandType commands (unqualified) the vault keeps. Only
-// needed for commands with such fields.
+// Command declares which fields of commandType commands (unqualified) the vault keeps, and
+// whether it is an MCP tool (Tool). Only needed for commands with such fields or a tool.
+// Declared already, it returns that declaration.
 func (d *Domain) Command(commandType string) *CommandSchema {
 	if !unqualified.MatchString(commandType) {
 		panic(fmt.Sprintf("kernable: command types are unqualified within their domain, not %q", commandType))
+	}
+	if def, ok := d.commands[commandType]; ok {
+		return def
 	}
 	def := &CommandSchema{Type: commandType}
 	d.commands[commandType] = def
@@ -153,15 +158,20 @@ type QuerySchema struct {
 	// The query type within its domain, unqualified.
 	Type   string
 	target *queryTarget
+	tool   *ToolOptions
 }
 
 type queryTarget struct{ aggregateType, field string }
 
-// Query declares what queryType queries (unqualified) are about; chain Target on it. Clients
-// that ask such queries need the domain: Client.Use(domain).
+// Query declares what queryType queries (unqualified) are about; chain Target or Tool on it.
+// Clients that ask such queries need the domain: Client.Use(domain). Declared already, it
+// returns that declaration.
 func (d *Domain) Query(queryType string) *QuerySchema {
 	if !unqualified.MatchString(queryType) {
 		panic(fmt.Sprintf("kernable: query types are unqualified within their domain, not %q", queryType))
+	}
+	if def, ok := d.queries[queryType]; ok {
+		return def
 	}
 	def := &QuerySchema{Type: queryType}
 	d.queries[queryType] = def

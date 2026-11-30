@@ -54,10 +54,42 @@ shop.command("Place").tool(
 )
 shop.query("ListOrders").tool("The orders placed so far")
 ```
+```go [Go]
+shop := kernable.NewDomain("shop")
+order := kernable.NewAggregate(shop, "order", struct{}{})
+kernable.Handle(order, "Place", func(_ *kernable.CommandContext, _ struct{}, d Place) ([]kernable.NewEvent, error) {
+	if d.Euros > 5000 {
+		return nil, kernable.Reject("limit_exceeded", "orders over €5,000 are not allowed")
+	}
+	return kernable.Events(kernable.Event("OrderPlaced", d)), nil
+})
+
+shop.Command("Place").Tool(kernable.ToolOptions{
+	Description: "Orders material from the supplier. Up to €1,000 at once, up to €5,000 with a person's approval.",
+	Input: map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"sku":   map[string]any{"type": "string"},
+			"qty":   map[string]any{"type": "integer", "minimum": 1},
+			"euros": map[string]any{"type": "number", "minimum": 0},
+		},
+		"required":             []any{"sku", "qty", "euros"},
+		"additionalProperties": false,
+	},
+	Approval: func(i map[string]any) string {
+		if e := i["euros"].(float64); e > 1000 && e <= 5000 {
+			return "orders over €1,000 need a person's approval"
+		}
+		return ""
+	},
+})
+shop.Query("ListOrders").Tool(kernable.ToolOptions{Description: "The orders placed so far"})
+```
 :::
 
 Command and query classes declare the same as `static tool = { … }` (TypeScript) or
-`tool = {"description": …}` (Python). A tool is named
+`tool = {"description": …}` (Python). In Go, the input reaches `Approval` and `AggregateID` with
+numbers as `float64`. A tool is named
 `<domain>_<type>` (`shop_Place`) unless you name it (`name`).
 
 The SDK checks every call against the input schema before anything is sent (`type`,
@@ -91,6 +123,20 @@ k.app(
         authenticate=lambda request: RequestContext(sender_identity=who_is(request.headers["authorization"])),
     ),
 ).run()
+```
+```go [Go]
+app, err := client.App(kernable.AppOptions{
+	Service: "shop",
+	Domains: []*kernable.Domain{shop},
+	MCP: &kernable.MCPOptions{
+		Enabled:   true,
+		Transport: "http", // or "stdio"
+		Port:      7700,
+		Authenticate: func(r *http.Request) (*kernable.RequestContext, error) {
+			return &kernable.RequestContext{SenderIdentity: whoIs(r.Header.Get("Authorization"))}, nil
+		},
+	},
+})
 ```
 :::
 
@@ -171,6 +217,11 @@ from kernable import approve, decline
 pending = k.query("mcp", "ListApprovals", {"state": "pending"})
 approve(k, id, note="ok", context=RequestContext(sender_identity="bob"))
 decline(k, other, note="too dear", context=RequestContext(sender_identity="bob"))
+```
+```go [Go]
+pending, err := client.Query(ctx, kernable.Query{Domain: "mcp", Type: "ListApprovals", Data: map[string]any{"state": "pending"}})
+_, err = kernable.Approve(ctx, client, id, "ok", &kernable.RequestContext{SenderIdentity: "bob"}, "")
+_, err = kernable.Decline(ctx, client, other, "too dear", &kernable.RequestContext{SenderIdentity: "bob"}, "")
 ```
 :::
 

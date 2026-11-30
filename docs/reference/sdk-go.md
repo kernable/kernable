@@ -134,6 +134,7 @@ App is a service made of whole domains, ready to run: one worker for all their a
 one ListenerHandle per read model and reactor, and their business processes, registered once
 the worker and listeners are connected. Create it with Client.App, start it with Run.
 
+- `func (a *App) MCP() *MCPServer`: MCP is the app's MCP server, nil unless its MCP is on (AppOptions.MCP, KERNABLE_MCP).
 - `func (a *App) Manifest() Manifest`: Manifest is the membership Run applies.
 - `func (a *App) Ready() <-chan struct{}`: Ready is closed once every worker and listener of the app is connected, its deployment serves the service and its processes are registered (or registering failed: see Run's error).
 - `func (a *App) Registered() []ProcessVersion`: Registered is the app's processes as the kernel registered them, once Ready.
@@ -151,6 +152,7 @@ Description and Metadata go into the membership's metadata and the app's overvie
 - `Metadata map[string]string`: More metadata.
 - `Domains []*Domain`: Every aggregate, read model and reactor defined on them runs in this app; their processes are registered.
 - `Switch Switch`: When the app's deployment takes the service over from another one that serves it. Default: KERNABLE_SWITCH, else CaughtUp.
+- `MCP *MCPOptions`: Offers the commands and queries declared with a tool to AI agents over MCP (see MCPOptions): off unless Enabled or KERNABLE_MCP switches it on. Run serves it alongside the worker and listeners.
 
 ### ApplyContext
 
@@ -160,6 +162,20 @@ replay computes the same state.
 
 - `EventMeta` (embedded)
 - `Request RequestContext`: The request context of the command that caused the event.
+
+### ApprovalRow
+
+ApprovalRow is an approval as GetApproval answers it (and mcp_approval tells the model).
+
+- `ID string`
+- `State string`
+- `Tool string`
+- `Reason string`
+- `RequestedBy *string`
+- `RequestedAt string`
+- `DecidedBy *string`
+- `Note *string`
+- `Result map[string]any`
 
 ### Cache
 
@@ -297,6 +313,7 @@ needs the domain: Client.Use(domain).
 
 - `func (s *CommandSchema) Personal(fields []string, subject Subject) *CommandSchema`: Personal keeps these top-level fields in the vault as personal data of subject; see EventSchema.Personal.
 - `func (s *CommandSchema) Secret(fields ...string) *CommandSchema`: Secret keeps these top-level fields (passwords, one-time tokens) in the vault only until the command completed. The handler gets them in clear; the stored command keeps a reference.
+- `func (s *CommandSchema) Tool(o ToolOptions) *CommandSchema`: Tool offers the command to AI agents as an MCP tool, described for the model; served when the app's MCP is on (AppOptions.MCP).
 
 ### CommandStep
 
@@ -361,11 +378,12 @@ a programming error (a malformed name, a type defined twice), as regexp.MustComp
 
 - `Name string`: The domain's name: shop.
 
+- `func ApprovalsDomain(name string) *Domain`: ApprovalsDomain is the approvals of an app's MCP tools (ToolOptions.Approval), as a domain of their own (default mcp): the aggregate approval (Request, Approve, Decline, Finish), the read model &lt;name&gt;-approvals (GetApproval {id}, ListApprovals {state}) and the reactor &lt;name&gt;-runner, which carries out an approved command (with its own command ID, so once) and records how it went. Client.App adds it when a tool asks for approval. The held command's data is kept in the vault and erased once it is carried out or declined: the command itself then holds it. Your middleware decides who may approve (&lt;name&gt;.Approve).
 - `func NewDomain(name string) *Domain`: NewDomain creates a domain named name: a letter, then letters, digits, `_` or `-`. Processes that share a domain (a worker and a read model in another process) each create it with the same name and the same Event and Command declarations.
-- `func (d *Domain) Command(commandType string) *CommandSchema`: Command declares which fields of commandType commands (unqualified) the vault keeps. Only needed for commands with such fields.
+- `func (d *Domain) Command(commandType string) *CommandSchema`: Command declares which fields of commandType commands (unqualified) the vault keeps, and whether it is an MCP tool (Tool). Only needed for commands with such fields or a tool. Declared already, it returns that declaration.
 - `func (d *Domain) Event(eventType string, schema int) *EventSchema`: Event declares the payload format of eventType events (unqualified): this domain writes them at version schema (from 1), with an Upcast per older version, and may keep fields in the vault (Personal) or erase a subject (Erases). Types not declared are at version 1.
 - `func (d *Domain) Process(name string) *ProcessBuilder`: Process defines a business process name (fulfilment, qualified shop.fulfilment): returns the ProcessBuilder to chain its start and steps on. Client.App registers the processes of its domains; Client.RegisterProcess registers one alone. Panics if the domain has a process of that name already, or for a name other than letters, digits, `_` and `-`.
-- `func (d *Domain) Query(queryType string) *QuerySchema`: Query declares what queryType queries (unqualified) are about; chain Target on it. Clients that ask such queries need the domain: Client.Use(domain).
+- `func (d *Domain) Query(queryType string) *QuerySchema`: Query declares what queryType queries (unqualified) are about; chain Target or Tool on it. Clients that ask such queries need the domain: Client.Use(domain). Declared already, it returns that declaration.
 - `func (d *Domain) Reactor(name string, options ...ListenerOption) *Listener`: Reactor defines a reactor named name: a listener that triggers side effects and follow-up commands. It starts at the newest event when it is new, then resumes after the last acknowledged event (order 10), so it never reacts to what happened before it existed. Submit follow-ups with ListenerContext.Submit and a fixed command ID; a rejected one parks the event (see ParkAfter). Panics if the domain has a listener of that name already.
 - `func (d *Domain) ReadModel(name string, options ...ListenerOption) *Listener`: ReadModel defines a read model named name: a listener that builds a view from events (On) and answers queries from it (Answer). Without a store it is kept in memory and rebuilt from the first event on every start (order 0, start 0); with a Store it continues where it left off. Panics if the domain has a listener of that name already.
 
@@ -541,6 +559,58 @@ Value.
 
 - `func Value(x any) Literal`: Value is a literal for a mapping: Mapping{"reason": kernable.Value("unpaid")} sends the string unpaid, while "case.reason" sends the case's field.
 
+### MCPOptions
+
+MCPOptions switch MCP on for an app (AppOptions.MCP): off by default. KERNABLE_MCP overrides
+Enabled, Transport, Host and Port: off, on, stdio, http, http:&lt;port&gt; or http:&lt;host&gt;:&lt;port&gt;,
+so operations switch it per environment without a code change.
+
+Every call is a normal command or query, signed with the app's key; the agent's client is
+recorded in its context's Attributes (mcp.client, mcp.tool), the person in SenderIdentity, so
+middleware decides as for any request.
+
+- `Enabled bool`: Serve the app's tools.
+- `Transport string`: "stdio" (the agent starts the app and talks over stdin/stdout) or "http" (default).
+- `Port int`: HTTP: the port (default 7700).
+- `Host string`: HTTP: the address to listen on (default 127.0.0.1).
+- `Path string`: HTTP: the endpoint's path (default /mcp).
+- `Name string`: The server's name for clients (default: the app's service).
+- `Instructions string`: What the model should know about the tools as a whole.
+- `Context *RequestContext`: The request context of every call: with stdio, the person the agent works for.
+- `Authenticate func(r *http.Request) (*RequestContext, error)`: HTTP: who the person is, from the request (its Authorization header, say): their request context, merged over Context. Return nil or an error to refuse the request (401).
+- `Origins []string`: HTTP: browser origins allowed to call; a request with any other Origin is refused.
+- `Approvals string`: The domain of the approvals (ToolOptions.Approval), default mcp.
+
+- `func MCPSettings(o *MCPOptions, env string) (*MCPOptions, error)`: MCPSettings applies env (KERNABLE_MCP) over the app's options and the defaults: the settings, or nil when MCP is off.
+
+### MCPServer
+
+MCPServer answers JSON-RPC messages with an app's tools (App.MCP); the transports call Handle.
+
+- `Tools []MCPTool`: Tools are the tools it offers.
+
+- `func (s *MCPServer) Handle(ctx context.Context, message map[string]any, caller *mcpCaller) map[string]any`: Handle answers one JSON-RPC message; nil for a notification or a response.
+- `func (s *MCPServer) Where() string`: Where is where it serves, for the app's overview: stdio, or the HTTP endpoint's URL.
+
+### MCPTool
+
+MCPTool is a tool as offered: its MCP description and what it runs.
+
+- `Name string`
+- `Title string`
+- `Description string`
+- `InputSchema map[string]any`
+- `OutputSchema map[string]any`
+- `Annotations map[string]any`
+- `Kind string`
+- `Domain string`
+- `Type string`
+- `AggregateType string`
+- `Once Once`
+- `Options ToolOptions`
+
+- `func ToolsOf(domains []*Domain, approvals string) ([]MCPTool, error)`: ToolsOf is the tools the domains declare, checked: unique names, a known aggregate for each command. The approvals' domain (default mcp) is left out; it adds the mcp_approval tool when a tool asks for approval.
+
 ### Manifest
 
 Manifest is what a service consists of, for Client.Apply: its membership, which tells the
@@ -663,6 +733,23 @@ again with the same ID returns the same outcome; a query with MinPosition waits 
 
 - `func (*NotSettled) Error() string`: 
 
+### Once
+
+Once is how an MCP tool keeps a command from running twice when an AI model calls it again
+(after a timeout, say).
+
+```go
+const (
+	// OnceField: the tool's input gets a request_id the model is told to reuse when it retries
+	// the same request; the same request_id is the same command (the default for commands).
+	OnceField Once = "field"
+	// OnceArgs: the same arguments on the same day (UTC) are the same command.
+	OnceArgs Once = "args"
+	// OnceNone: every call is a new command (queries are always OnceNone).
+	OnceNone Once = "none"
+)
+```
+
 ### Options
 
 Options say how a Client connects: kernel address, key, grant and defaults for its requests.
@@ -693,6 +780,9 @@ check Committed.
 - `Message string`
 - `Key string`: unique_taken: the key's name (never its value).
 - `Requirement *Requirement`: requirement_missing: the first requirement that does not hold.
+
+- `func Approve(ctx context.Context, c *Client, id, note string, rc *RequestContext, domain string) (Outcome, error)`: Approve approves a held tool call (ToolOptions.Approval) as the person rc names: the command then runs. Your middleware decides who may. domain "" is mcp. The outcome is rejected (decided) if it was decided already.
+- `func Decline(ctx context.Context, c *Client, id, note string, rc *RequestContext, domain string) (Outcome, error)`: Decline declines a held tool call: it never runs. See Approve.
 
 ### PathPair
 
@@ -786,6 +876,7 @@ QuerySchema is what a domain declares about a query type: the aggregate it is ab
 - `Type string`: The query type within its domain, unqualified.
 
 - `func (s *QuerySchema) Target(aggregateType, field string) *QuerySchema`: Target says the query is about one aggregate of aggregateType (order, or qualified shop.order), whose ID is in the data's field. The SDK sends it with the query, signed, and a middleware decides on it as on a command's aggregate.
+- `func (s *QuerySchema) Tool(o ToolOptions) *QuerySchema`: Tool offers the query to AI agents as a read-only MCP tool, described for the model (Output describes the answer).
 
 ### QueryStep
 
@@ -946,6 +1037,24 @@ ms since epoch (case.dueAt); and where it goes then.
 - `At string`
 - `Next string`: The step after the timer fired. Default: the next step written.
 
+### ToolOptions
+
+ToolOptions offer a command or query to AI agents as an MCP tool (see AppOptions.MCP),
+declared on the domain: d.Command("Place").Tool(kernable.ToolOptions{...}). Only what is
+declared is offered.
+
+- `Description string`: What the tool does, for the model: when to use it, what it changes. Required.
+- `Title string`: A short name for people (clients show it).
+- `Name string`: The tool's name; default &lt;domain&gt;_&lt;type&gt; (shop_Place). Letters, digits, _ and -, up to 64.
+- `Input map[string]any`: The input as a JSON Schema of an object (default: no input). The SDK checks a call against it before anything is sent: type, properties, required, additionalProperties, enum, const, minimum, maximum, minLength, maxLength, pattern, items, minItems, maxItems; other keywords are passed on to the model but not checked.
+- `Output map[string]any`: Queries: the answer as a JSON Schema of an object, for the model.
+- `Once Once`: Commands: how a retried call stays one command; default OnceField.
+- `Aggregate string`: Commands: the aggregate type, if more than one of the domain's aggregates handles it.
+- `AggregateIDField string`: Commands: the input field that holds the aggregate's ID. Default: the input's id, if it has one; else a new aggregate whose ID comes from the command's ID, so a retried call reaches the same one.
+- `AggregateID func(input map[string]any) string`: Commands: the aggregate's ID from the input, instead of AggregateIDField.
+- `Approval func(input map[string]any) string`: Commands: when a person must approve the call first: return a reason to hold it, "" to run it at once. The tool answers "needs approval" with an ID, the model can ask mcp_approval how it stands, and the command runs once a person approves it (Approve). It decides before the command runs: hold only what a person may allow.
+- `Destructive bool`: Commands: the tool may destroy or overwrite something (a hint for clients).
+
 ### UniqueOption
 
 UniqueOption is an option of a unique key (Aggregate.Unique).
@@ -1004,11 +1113,20 @@ WorkerOptions say how a worker runs: the argument of Worker.Run and App.Run.
 - `func AlsoOn[D any](l *Listener, eventType string, fn func(ctx *ListenerContext, data D) error)`: AlsoOn adds a handler for eventType that runs after the one the listener has for it (if any), instead of replacing it: how a kit teaches an app's read model what it knows (visibility).
 - `func Answer[D, R any](l *Listener, queryType string, fn func(ctx *QueryContext, data D) (R, error))`: Answer answers the query type queryType, of the own domain (GetCart) or another one (orders.GetOrder), from this listener's state. The kernel delivers queries in order with the events, so an answer reflects every event handled before it. fn(ctx, data) returns the answer, sent as JSON; a *Rejected refuses, any other error refuses with handler_error. Panics for a malformed type.
 - `func Apply[S, D any](a *Aggregate[S], eventType string, fn func(ctx *ApplyContext, state *S, data D))`: Apply says how an event of eventType (unqualified, of the aggregate's domain) changes the state: fn(ctx, state, data) changes *state. state is a copy, so changing it never touches the state it came from; data is upcast to the version declared with Domain.Event. Events without an Apply leave the state as it is. Must be deterministic: no clock, no random values, no I/O.
+- `func CheckSchema(value any, schema map[string]any, at string) []string`: CheckSchema says what is wrong with value against schema (the keywords ToolOptions.Input lists); empty when nothing. Objects' fields are checked in the order of their names.
 - `func Handle[S, D any](a *Aggregate[S], commandType string, fn func(ctx *CommandContext, state S, data D) ([]NewEvent, error), options ...CommandOption[S, D])`: Handle says which events a commandType command (unqualified, of the aggregate's domain) produces: fn(ctx, state, data) gets the current state and the command's data and returns the events (possibly none). Return a *Rejected to reject the command. It may run more than once for the same command, so it must decide the same way every time: use ctx.Now() and ctx.ID() instead of the clock and random IDs, and leave side effects to reactors. Panics for a type starting with _reindex_, reserved for the built-in reindex commands.
 - `func On[D any](l *Listener, eventType string, fn func(ctx *ListenerContext, data D) error, options ...HandlerOption)`: On handles events of eventType: a type of the own domain (ItemAdded), of another domain (identity.AccountRegistered) or a whole domain (identity.*): fn(ctx, data) gets the upcast payload as D, and the event in ctx.Event. A handler for the exact type wins over one for its domain; one handler per type. The listener acknowledges an event only after the handler returned; if it fails, the event is delivered again. Panics for a malformed type.
 - `func QueryAs[T any](ctx context.Context, c *Client, q Query) (T, error)`: QueryAs asks a query like Client.Query and decodes the answer into T.
 - `func ReindexType(aggregateType string) string`: ReindexType is the command an aggregate type with unique keys or facts runs itself, one per aggregate type because command types are unique within a domain: _reindex_Customer. See Client.Reindex.
 - `func WaitsForSwitch(err error) bool`: WaitsForSwitch is whether the kernel refused a membership because it would switch its service to a deployment that has not caught up yet, back to one that served before, or at all with Never: applying it again may succeed later.
+
+### Constants
+
+```go
+const ApprovalTool = "mcp_approval"
+```
+
+ApprovalTool is the tool the model asks how an approval stands.
 
 ### Constants
 

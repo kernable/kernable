@@ -28,6 +28,10 @@ type AppOptions struct {
 	// When the app's deployment takes the service over from another one that serves it. Default:
 	// KERNABLE_SWITCH, else CaughtUp.
 	Switch Switch
+	// Offers the commands and queries declared with a tool to AI agents over MCP (see
+	// MCPOptions): off unless Enabled or KERNABLE_MCP switches it on. Run serves it alongside the
+	// worker and listeners.
+	MCP *MCPOptions
 }
 
 // App is a service made of whole domains, ready to run: one worker for all their aggregates,
@@ -48,7 +52,12 @@ type App struct {
 	// The app's processes as the kernel registered them; filled once Ready.
 	registered []ProcessVersion
 	readyErr   error
+	// The MCP server, when the app's MCP is on (AppOptions.MCP).
+	mcp *MCPServer
 }
+
+// MCP is the app's MCP server, nil unless its MCP is on (AppOptions.MCP, KERNABLE_MCP).
+func (a *App) MCP() *MCPServer { return a.mcp }
 
 // App is an app made of whole domains: Run applies the service's membership (its domains'
 // aggregates as workers, their read models and reactors as listeners, those that check requests
@@ -70,7 +79,38 @@ func (c *Client) App(o AppOptions) (*App, error) {
 			return nil, fmt.Errorf("KERNABLE_SWITCH=%s: caught-up, now or never", v)
 		}
 	}
-	a := &App{c: c, domains: o.Domains, readyCh: make(chan struct{}), serving: make(chan struct{})}
+	// MCP on: its tools, checked now so a bad declaration fails at the start, and the approvals'
+	// domain when a tool asks for approval.
+	settings, err := MCPSettings(o.MCP, os.Getenv("KERNABLE_MCP"))
+	if err != nil {
+		return nil, err
+	}
+	domains := slices.Clone(o.Domains)
+	var server *MCPServer
+	if settings != nil {
+		tools, err := ToolsOf(domains, settings.Approvals)
+		if err != nil {
+			return nil, err
+		}
+		approvals := false
+		for _, t := range tools {
+			approvals = approvals || t.Kind == "approval"
+		}
+		if approvals && !slices.ContainsFunc(domains, func(d *Domain) bool { return d.Name == settings.Approvals }) {
+			domains = append(domains, ApprovalsDomain(settings.Approvals))
+		}
+		c.Use(domains...)
+		name := settings.Name
+		if name == "" {
+			name = service
+		}
+		version := o.Version
+		if version == "" {
+			version = "0"
+		}
+		server = newMCPServer(c, *settings, tools, name, version)
+	}
+	a := &App{c: c, domains: domains, readyCh: make(chan struct{}), serving: make(chan struct{}), mcp: server}
 	var aggregates []aggregateDef
 	metadata := map[string]string{}
 	if o.Version != "" {
@@ -83,7 +123,7 @@ func (c *Client) App(o AppOptions) (*App, error) {
 		metadata[k] = v
 	}
 	m := Manifest{Service: service, Metadata: metadata, Deployment: c.deployment, Switch: sw}
-	for _, d := range o.Domains {
+	for _, d := range domains {
 		for _, agg := range d.aggregates {
 			aggregates = append(aggregates, agg)
 			m.Workers = append(m.Workers, agg)
@@ -148,6 +188,14 @@ func (a *App) Run(ctx context.Context, options ...WorkerOptions) error {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	if a.mcp != nil {
+		// stdio: the agent that started the app is gone once its input ends.
+		a.mcp.onClosed = cancel
+		if err := a.mcp.start(ctx); err != nil {
+			return fmt.Errorf("MCP: %w", err)
+		}
+		defer a.mcp.stop()
+	}
 	if a.worker != nil {
 		a.worker.announce = false
 	}
@@ -328,8 +376,15 @@ func (a *App) overview(took time.Duration) {
 		log.style(1, strings.Join(title, " · ")),
 		fmt.Sprintf("  %-10s  %s", "kernel", log.peer),
 		fmt.Sprintf("  %-10s  applied: %s", "membership", strings.Join(listed, ", ")),
-		"",
 	}
+	if a.mcp != nil {
+		tools := "tools"
+		if len(a.mcp.Tools) == 1 {
+			tools = "tool"
+		}
+		lines = append(lines, fmt.Sprintf("  %-10s  %s · %d %s", "mcp", a.mcp.Where(), len(a.mcp.Tools), tools))
+	}
+	lines = append(lines, "")
 	for _, r := range rows {
 		for i, d := range r.details {
 			if i == 0 {
