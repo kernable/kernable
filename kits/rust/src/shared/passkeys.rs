@@ -124,22 +124,23 @@ fn public_key(cose: &[u8]) -> Result<PublicKey, String> {
 
 impl PublicKey {
     fn verify(&self, signed: &[u8], signature: &[u8]) -> Result<(), String> {
-        let wrong = |_| "the signature does not match".to_owned();
+        let wrong = || "the signature does not match".to_owned();
         match self {
             PublicKey::Ed25519(key) => {
                 let signature = ed25519_dalek::Signature::from_slice(signature)
                     .map_err(|e| format!("signature: {e}"))?;
-                key.verify(signed, &signature).map_err(wrong)
+                // ed25519-dalek's own trait (another version of `signature` than p256's).
+                ed25519_dalek::Verifier::verify(key, signed, &signature).map_err(|_| wrong())
             }
             PublicKey::Es256(key) => {
                 let signature =
                     DerSignature::from_bytes(signature).map_err(|e| format!("signature: {e}"))?;
-                key.verify(signed, &signature).map_err(wrong)
+                key.verify(signed, &signature).map_err(|_| wrong())
             }
             PublicKey::Rs256(key) => {
                 let signature = rsa::pkcs1v15::Signature::try_from(signature)
                     .map_err(|e| format!("signature: {e}"))?;
-                key.verify(signed, &signature).map_err(wrong)
+                key.verify(signed, &signature).map_err(|_| wrong())
             }
         }
     }
