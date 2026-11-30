@@ -44,6 +44,10 @@ struct DomainInner {
     processes: RwLock<Vec<crate::process::Process>>,
     /// The message types whose schemas are declared from their type (see [`crate::Message`]).
     declared: RwLock<HashSet<String>>,
+    /// The commands offered to AI agents as MCP tools, in the order declared.
+    command_tools: RwLock<Vec<(String, crate::mcp::Tool)>>,
+    /// The queries offered to AI agents as MCP tools, in the order declared.
+    query_tools: RwLock<Vec<(String, crate::mcp::Tool)>>,
 }
 
 /// A domain: a name that scopes its aggregates, commands and events, lowercase by convention
@@ -82,6 +86,8 @@ pub fn domain(name: &str) -> Domain {
             listeners: RwLock::default(),
             processes: RwLock::default(),
             declared: RwLock::default(),
+            command_tools: RwLock::default(),
+            query_tools: RwLock::default(),
         }),
     }
 }
@@ -120,8 +126,9 @@ impl Domain {
     }
 
     /// Declares which fields of `command_type` commands the vault keeps (`personal`,
-    /// `secret`); see [`CommandSchema`]. Clients that submit them need the domain:
-    /// `kernable.with_domain(&domain)`.
+    /// `secret`) and whether it is an MCP tool (`tool`); see [`CommandSchema`]. Clients that
+    /// submit them need the domain: `kernable.with_domain(&domain)`. Declared already, it
+    /// continues that declaration.
     ///
     /// # Panics
     ///
@@ -135,7 +142,8 @@ impl Domain {
             .commands
             .write()
             .unwrap()
-            .insert(command_type.to_owned(), VaultFields::default());
+            .entry(command_type.to_owned())
+            .or_default();
         CommandSchema {
             domain: self.clone(),
             command_type: command_type.to_owned(),
@@ -159,7 +167,8 @@ impl Domain {
             .queries
             .write()
             .unwrap()
-            .insert(query_type.to_owned(), None);
+            .entry(query_type.to_owned())
+            .or_insert(None);
         QuerySchema {
             domain: self.clone(),
             query_type: query_type.to_owned(),
@@ -278,6 +287,16 @@ impl Domain {
         );
         self.inner.listeners.write().unwrap().push(listener.clone());
         listener
+    }
+
+    /// The commands offered as MCP tools, in the order declared.
+    pub(crate) fn command_tools(&self) -> Vec<(String, crate::mcp::Tool)> {
+        self.inner.command_tools.read().unwrap().clone()
+    }
+
+    /// The queries offered as MCP tools, in the order declared.
+    pub(crate) fn query_tools(&self) -> Vec<(String, crate::mcp::Tool)> {
+        self.inner.query_tools.read().unwrap().clone()
     }
 
     /// The aggregates created through this domain, in order.
@@ -460,6 +479,21 @@ impl CommandSchema {
         self.update(|v| v.secret.extend(fields.iter().map(|f| (*f).to_owned())));
         self
     }
+
+    /// Offers the command to AI agents as an MCP tool, described for the model (see
+    /// [`crate::Tool`]); served when the app's MCP is on ([`crate::App::mcp`]).
+    pub fn tool(self, tool: crate::mcp::Tool) -> Self {
+        set_tool(&self.domain.inner.command_tools, &self.command_type, tool);
+        self
+    }
+}
+
+fn set_tool(tools: &RwLock<Vec<(String, crate::mcp::Tool)>>, name: &str, tool: crate::mcp::Tool) {
+    let mut tools = tools.write().unwrap();
+    match tools.iter_mut().find(|(n, _)| n == name) {
+        Some(entry) => entry.1 = tool,
+        None => tools.push((name.to_owned(), tool)),
+    }
 }
 
 /// What a query type is about. Made with [`Domain::query`]:
@@ -485,6 +519,13 @@ impl QuerySchema {
                 field: field.to_owned(),
             }),
         );
+        self
+    }
+
+    /// Offers the query to AI agents as a read-only MCP tool, described for the model
+    /// ([`crate::Tool::output`] describes the answer).
+    pub fn tool(self, tool: crate::mcp::Tool) -> Self {
+        set_tool(&self.domain.inner.query_tools, &self.query_type, tool);
         self
     }
 }

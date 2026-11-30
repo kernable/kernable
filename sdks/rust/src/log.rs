@@ -407,6 +407,8 @@ pub(crate) struct Overview {
     pub(crate) rows: Vec<Row>,
     /// Milliseconds from `run()` to everything connected.
     pub(crate) ms: u128,
+    /// Where the app's MCP serves and how many tools, if it is on.
+    pub(crate) mcp: Option<String>,
 }
 
 /// One aggregate (`worker`) or listener (`listener` or `live`) of an app's overview.
@@ -436,8 +438,11 @@ pub(crate) fn render_overview(o: &Overview, color: bool) -> String {
         style(color, BOLD, &header.join(" · ")),
         format!("  {:<10}  {}", "kernel", o.peer),
         format!("  {:<10}  applied: {}", "membership", listed.join(", ")),
-        String::new(),
     ];
+    if let Some(mcp) = &o.mcp {
+        lines.push(format!("  {:<10}  {mcp}", "mcp"));
+    }
+    lines.push(String::new());
     let width = o
         .rows
         .iter()
@@ -646,6 +651,7 @@ mod tests {
                     details: strings(&["from 0 · reads ItemAdded, CheckedOut", "answers GetCart"]),
                 },
             ],
+            mcp: None,
             ms: 84,
         }
     }

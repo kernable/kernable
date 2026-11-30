@@ -85,11 +85,37 @@ shop.Command("Place").Tool(kernable.ToolOptions{
 })
 shop.Query("ListOrders").Tool(kernable.ToolOptions{Description: "The orders placed so far"})
 ```
+```rust [Rust]
+let shop = domain("shop");
+shop.aggregate("order", json!({})).command("Place", |_, data: Value, _, _| {
+    if data["euros"].as_f64() > Some(5000.0) {
+        return Err(Rejected::new("orders over €5,000 are not allowed").code("limit_exceeded"));
+    }
+    Ok(vec![NewEvent::new("OrderPlaced", data)])
+});
+
+shop.command("Place").tool(
+    Tool::new("Orders material from the supplier. Up to €1,000 at once, up to €5,000 with a person's approval.")
+        .input(json!({
+            "type": "object",
+            "properties": { "sku": { "type": "string" }, "qty": { "type": "integer", "minimum": 1 }, "euros": { "type": "number", "minimum": 0 } },
+            "required": ["sku", "qty", "euros"],
+            "additionalProperties": false,
+        }))
+        .approval(|i| {
+            let euros = i["euros"].as_f64().unwrap_or(0.0);
+            (euros > 1000.0 && euros <= 5000.0).then(|| "orders over €1,000 need a person's approval".to_owned())
+        }),
+);
+shop.query("ListOrders").tool(Tool::new("The orders placed so far"));
+```
 :::
 
 Command and query classes declare the same as `static tool = { … }` (TypeScript) or
 `tool = {"description": …}` (Python). In Go, the input reaches `Approval` and `AggregateID` with
-numbers as `float64`. A tool is named
+numbers as `float64`; in Rust, as a `serde_json::Value`. Rust checks `pattern` only for simple
+patterns (literal characters, `.`, classes such as `[a-z-]` or `\d`, with `*`, `+`, `?` or
+`{n,m}`, anchored or not); other patterns are passed on to the model unchecked. A tool is named
 `<domain>_<type>` (`shop_Place`) unless you name it (`name`).
 
 The SDK checks every call against the input schema before anything is sent (`type`,
@@ -137,6 +163,17 @@ app, err := client.App(kernable.AppOptions{
 		},
 	},
 })
+```
+```rust [Rust]
+let app = kernable.app(
+    App::new().service("shop").domain(&shop).mcp(
+        Mcp::new()
+            .enabled(true)
+            .port(7700) // or .stdio()
+            .authenticate(|request| who_is(request.headers.get("authorization")?)),
+    ),
+)?;
+app.run().await?;
 ```
 :::
 
@@ -223,6 +260,13 @@ pending, err := client.Query(ctx, kernable.Query{Domain: "mcp", Type: "ListAppro
 _, err = kernable.Approve(ctx, client, id, "ok", &kernable.RequestContext{SenderIdentity: "bob"}, "")
 _, err = kernable.Decline(ctx, client, other, "too dear", &kernable.RequestContext{SenderIdentity: "bob"}, "")
 ```
+```rust [Rust]
+use kernable::{approve, decline};
+
+let pending: Vec<Value> = kernable.query(Query::new("mcp", "ListApprovals").data(json!({ "state": "pending" }))).await?;
+approve(&kernable, &id, Some("ok"), bob.clone(), None).await?;
+decline(&kernable, &other, Some("too dear"), bob, None).await?;
+```
 :::
 
 `approval` decides before the command runs: hold only what a person may allow, and let what
@@ -238,7 +282,7 @@ domain like for its own.
 
 ## What MCP is not here
 
-kernable implements the core of MCP itself, without an MCP library: `initialize`, `ping`,
+kernable implements the core of MCP itself, in every SDK, without an MCP library: `initialize`, `ping`,
 `tools/list` and `tools/call` over stdio and Streamable HTTP (JSON answers), protocol versions
 2025-03-26 to 2025-11-25. Resources, prompts, sampling and OAuth discovery are not part of it:
 sign-in over HTTP is your `authenticate`.

@@ -11,6 +11,7 @@ use crate::{
     Domain, Error, Kernable, ListenerHandle, Manifest, Process, Switch, Worker,
     domain::Runnable,
     log::{self, Level, Overview, Row},
+    mcp::{Mcp, McpServer, approvals_domain, tools_of},
 };
 
 /// An app: one service made of whole domains, for [`Kernable::app`]. Every aggregate, read
@@ -29,6 +30,7 @@ pub struct App {
     metadata: Vec<(String, String)>,
     domains: Vec<Domain>,
     switch: Option<Switch>,
+    mcp: Option<Mcp>,
 }
 
 impl App {
@@ -78,6 +80,14 @@ impl App {
         self.switch = Some(switch);
         self
     }
+
+    /// Offers the commands and queries declared with a tool ([`crate::CommandSchema::tool`])
+    /// to AI agents over MCP (see [`Mcp`]): off unless [`Mcp::enabled`] or `KERNABLE_MCP`
+    /// switches it on. `run()` serves it alongside the worker and listeners.
+    pub fn mcp(mut self, mcp: Mcp) -> App {
+        self.mcp = Some(mcp);
+        self
+    }
 }
 
 struct AppInner {
@@ -96,6 +106,8 @@ struct AppInner {
     switch: Switch,
     /// Whether its membership is applied: its deployment serves the service.
     serving: tokio::sync::watch::Sender<bool>,
+    /// The MCP server, when the app's MCP is on.
+    mcp: Option<McpServer>,
 }
 
 /// An [`App`] on a connection; see [`Kernable::app`]. Cloning gives another handle to the same
@@ -111,10 +123,42 @@ impl AppHandle {
             Some(switch) => switch,
             None => Switch::from_env()?,
         };
-        let service = app.service.unwrap_or_else(|| kernable.service.clone());
+        let service = app
+            .service
+            .clone()
+            .unwrap_or_else(|| kernable.service.clone());
         if service.is_empty() {
             return Err(Error::Config(
                 "an app needs a service: set it with App::service or Options::service".into(),
+            ));
+        }
+        // MCP on: its tools, checked now so a bad declaration fails at the start, and the
+        // approvals' domain when a tool asks for approval.
+        let mut app = app;
+        let settings = app
+            .mcp
+            .clone()
+            .unwrap_or_default()
+            .settings(std::env::var("KERNABLE_MCP").ok().as_deref())?;
+        let mut server = None;
+        if let Some(settings) = settings {
+            let approvals = settings.approvals_domain_name().to_owned();
+            let tools = tools_of(&app.domains, &approvals)?;
+            if tools.iter().any(|t| t.kind == "approval")
+                && !app.domains.iter().any(|d| d.name() == approvals)
+            {
+                app.domains.push(approvals_domain(&approvals));
+            }
+            for d in &app.domains {
+                kernable.with_domain(d);
+            }
+            let version = app.version.clone().unwrap_or_else(|| "0".into());
+            server = Some(McpServer::new(
+                Some(kernable.clone()),
+                settings,
+                tools,
+                &service,
+                &version,
             ));
         }
         let aggregates: Vec<_> = app.domains.iter().flat_map(Domain::aggregates).collect();
@@ -173,6 +217,7 @@ impl AppHandle {
                 processes,
                 switch,
                 serving: tokio::sync::watch::Sender::new(false),
+                mcp: server,
             }),
         })
     }
@@ -190,6 +235,11 @@ impl AppHandle {
     /// Every read model and reactor of the app, live ones too.
     pub fn listeners(&self) -> &[ListenerHandle] {
         &self.inner.listeners
+    }
+
+    /// The app's MCP server, if its MCP is on ([`App::mcp`], `KERNABLE_MCP`).
+    pub fn mcp(&self) -> Option<&McpServer> {
+        self.inner.mcp.as_ref()
     }
 
     /// Returns once the worker and every listener of the app are connected, its deployment
@@ -230,6 +280,9 @@ impl AppHandle {
         for listener in &self.inner.listeners {
             listener.stop();
         }
+        if let Some(mcp) = &self.inner.mcp {
+            mcp.stop();
+        }
     }
 
     /// Applies the membership (see [`Kernable::apply`]; it lists the domains' processes), then
@@ -261,6 +314,11 @@ impl AppHandle {
         }
         for listener in &self.inner.listeners {
             listener.announce(false);
+        }
+        if let Some(mcp) = &self.inner.mcp {
+            // stdio: the agent that started the app is gone once its input ends.
+            let app = self.clone();
+            mcp.start(move || app.stop()).await?;
         }
         let overview = {
             let app = self.clone();
@@ -408,6 +466,10 @@ impl AppHandle {
             middlewares: m.middlewares.len(),
             rows,
             ms,
+            mcp: inner.mcp.as_ref().map(|m| {
+                let n = m.tools().len();
+                format!("{} · {n} tool{}", m.where_(), if n == 1 { "" } else { "s" })
+            }),
         };
         log::write(&log::render_overview(&overview, log.color));
     }

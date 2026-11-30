@@ -288,6 +288,7 @@ app.run().await } }); app.ready().await;`.
 - `fn metadata(self, key: impl Into<String>, value: impl Into<String>) -> App`: More metadata, after `version` and `description`; kept in the order given.
 - `fn domain(self, domain: &Domain) -> App`: A domain of the app: its aggregates, read models and reactors run in it. Call it once per domain.
 - `fn switch(self, switch: Switch) -> App`: When the app's deployment takes the service over from another one that serves it (see `Switch`): by default once its read models have caught up, if the deployment never served before; meanwhile it runs beside the serving deployment, its workers idle and its read models building. One that served before (an older deployment's app restarting) runs beside until an operator rolls back. Default: `KERNABLE_SWITCH` (`caught-up`, `now`, `never`), else `Switch::CaughtUp`.
+- `fn mcp(self, mcp: Mcp) -> App`: Offers the commands and queries declared with a tool (`crate::CommandSchema::tool`) to AI agents over MCP (see `Mcp`): off unless `Mcp::enabled` or `KERNABLE_MCP` switches it on. `run()` serves it alongside the worker and listeners.
 
 ### AppHandle
 
@@ -297,6 +298,7 @@ app, e.g. to call `stop()` or `ready()` while another task awaits `run()`.
 - `fn manifest(&self) -> &Manifest`: The membership `run()` applies.
 - `fn worker(&self) -> Option<&Worker>`: The worker of all the app's aggregates; none if it has none.
 - `fn listeners(&self) -> &[ListenerHandle]`: Every read model and reactor of the app, live ones too.
+- `fn mcp(&self) -> Option<&McpServer>`: The app's MCP server, if its MCP is on (`App::mcp`, `KERNABLE_MCP`).
 - `async fn ready(&self)`: Returns once the worker and every listener of the app are connected, its deployment serves the service (`AppHandle::serving`) and the domains' processes are registered; waits forever if one never connects, so wrap it in `tokio::time::timeout` where that matters.
 - `async fn connected(&self)`: Returns once the worker and every listener of the app are connected; while another deployment serves, they are warming up beside it.
 - `async fn serving(&self)`: Returns once the app's membership is applied: its deployment serves the service. Right at the start, unless another deployment serves; then once the app's deployment has caught up and taken over (`App::switch`), or an operator switched to it.
@@ -316,7 +318,7 @@ aggregates, read models and reactors created through it, so that an app runs all
 
 - `fn name(&self) -> &str`: The domain's name, e.g. `shop`.
 - `fn event(&self, event_type: &str, schema: u32) -> EventSchema`: Declares that this domain writes `event_type` events at version `schema`, with an `upcast` per older version, and which of their fields the vault keeps; see `EventSchema`. The domain's aggregates and listeners use it; other domains' listeners get it with `Listener::with_domain`. Types not declared are at version 1. Panics if `event_type` is qualified or `schema` is 0.
-- `fn command(&self, command_type: &str) -> CommandSchema`: Declares which fields of `command_type` commands the vault keeps (`personal`, `secret`); see `CommandSchema`. Clients that submit them need the domain: `kernable.with_domain(&domain)`. Panics if `command_type` is qualified.
+- `fn command(&self, command_type: &str) -> CommandSchema`: Declares which fields of `command_type` commands the vault keeps (`personal`, `secret`) and whether it is an MCP tool (`tool`); see `CommandSchema`. Clients that submit them need the domain: `kernable.with_domain(&domain)`. Declared already, it continues that declaration. Panics if `command_type` is qualified.
 - `fn query(&self, query_type: &str) -> QuerySchema`: Declares what `query_type` queries are about (see `QuerySchema::target`): returns the `QuerySchema` to chain `target` on. A query type (see `crate::query`) declares it with `target(...)` instead. Clients that ask such queries by name need the domain: `kernable.with_domain(&domain)`. Panics if `query_type` is qualified.
 - `fn process(&self, name: &str) -> crate::process::Process`: A business process of this domain named `name` (`fulfilment`; qualified `shop.fulfilment`): add its start and steps to the `crate::process::Process` it returns. An app of the domain registers it with the kernel (`crate::Kernable::app`). Example: `shop_domain.process("fulfilment").start::<OrderSubmitted>(Start::key("aggregate_id"))...`. Panics if `name` is not letters, digits, `-` and `_`, or the domain has a process named `name` already.
 - `fn aggregate<S: State>(&self, name: &str, initial: S) -> Aggregate<S>`: An aggregate of this domain named `name` (lowercase by convention, like `cart`), whose state starts as `initial`; see `Aggregate`. Example: `let cart_aggregate = shop_domain.aggregate("cart", Cart::default());`. Panics if the domain has an aggregate named `name` already.
@@ -358,6 +360,7 @@ Clients that submit these commands need the domain: `kernable.with_domain(&shop_
 
 - `fn personal(self, fields: &[&str], subject: impl Fn(&Value, &str) -> String + Send + Sync + 'static) -> Self`: Keeps these top-level fields in the vault as personal data of `subject`; see `EventSchema::personal`.
 - `fn secret(self, fields: &[&str]) -> Self`: Keeps these top-level fields (passwords, one-time tokens) in the vault only until the command completed. The handler gets them in clear; the stored command keeps a reference.
+- `fn tool(self, tool: crate::mcp::Tool) -> Self`: Offers the command to AI agents as an MCP tool, described for the model (see `crate::Tool`); served when the app's MCP is on (`crate::App::mcp`).
 
 ### QuerySchema
 
@@ -367,6 +370,7 @@ is about order `o-17`). Clients that ask these queries by name need the domain:
 `kernable.with_domain(&shop_domain)`.
 
 - `fn target(self, aggregate_type: &str, field: &str) -> Self`: The query is about one aggregate of `aggregate_type` (`order`, of the query's domain, or qualified: `shop.order`), whose ID is in the data's field `field` (as on the wire: `orderId`). The SDK sends it with the query, signed, and a middleware decides on it as on a command's aggregate (`crate::Check::target`). Data without a non-empty string in `field` sends no target.
+- `fn tool(self, tool: crate::mcp::Tool) -> Self`: Offers the query to AI agents as a read-only MCP tool, described for the model (`crate::Tool::output` describes the answer).
 
 ### QueryTarget
 
@@ -925,3 +929,122 @@ changed request: `Reindex::new("shop", "customer", ["k1", "k2"]).tenant("t1")`.
 
 - `fn new(domain: &str, aggregate_type: &str, aggregate_ids: impl IntoIterator<Item = impl Into<String>>) -> Reindex`: The `domain.aggregate_type` aggregates with these IDs.
 - `fn tenant(self, tenant: impl Into<String>) -> Reindex`: The tenant they belong to. Default: the connection's (`crate::Options::tenant`).
+
+### Once
+
+How an MCP tool keeps a command from running twice when an AI model calls it again (after a
+timeout, say).
+
+- `Field`: The tool's input gets a `request_id` the model is told to reuse when it retries the same request; the same `request_id` is the same command (the default for commands).
+- `Args`: The same arguments on the same day (UTC) are the same command.
+- `None`: Every call is a new command (queries are always `None`).
+
+### Tool
+
+A command or query offered to AI agents as an MCP tool, declared on the domain:
+`shop_domain.command("Place").tool(Tool::new("Orders material").input(json!({...})))`. Only
+what is declared is offered. Built with methods that each return the changed tool.
+
+- `fn new(description: impl Into<String>) -> Tool`: A tool with what it does, for the model: when to use it, what it changes.
+- `fn title(self, title: impl Into<String>) -> Tool`: A short name for people (clients show it).
+- `fn name(self, name: impl Into<String>) -> Tool`: The tool's name; default `<domain>_<type>` (`shop_Place`). Letters, digits, `_` and `-`, up to 64.
+- `fn input(self, schema: Value) -> Tool`: The input as a JSON Schema of an object (default: no input). The SDK checks a call against it before anything is sent: `type`, `properties`, `required`, `additionalProperties`, `enum`, `const`, `minimum`, `maximum`, `minLength`, `maxLength`, `pattern` (a few forms: `^…$` of literal characters and classes), `items`, `minItems`, `maxItems`; other keywords are passed on to the model but not checked.
+- `fn output(self, schema: Value) -> Tool`: Queries: the answer as a JSON Schema of an object, for the model.
+- `fn once(self, once: Once) -> Tool`: Commands: how a retried call stays one command; default `Once::Field`.
+- `fn aggregate(self, aggregate_type: impl Into<String>) -> Tool`: Commands: the aggregate type, if more than one of the domain's aggregates handles it.
+- `fn aggregate_id_field(self, field: impl Into<String>) -> Tool`: Commands: the input field that holds the aggregate's ID. Default: the input's `id`, if it has one; else a new aggregate whose ID comes from the command's ID, so a retried call reaches the same one.
+- `fn aggregate_id(self, f: impl Fn(&Value) -> String + Send + Sync + 'static) -> Tool`: Commands: the aggregate's ID from the input, instead of a field.
+- `fn approval(self, f: impl Fn(&Value) -> Option<String> + Send + Sync + 'static) -> Tool`: Commands: when a person must approve the call first: return a reason to hold it, `None` to run it at once. The tool answers "needs approval" with an ID, the model can ask `mcp_approval` how it stands, and the command runs once a person approves it (`approve`). It decides before the command runs: hold only what a person may allow.
+- `fn destructive(self) -> Tool`: Commands: the tool may destroy or overwrite something (a hint for clients).
+
+### McpRequest
+
+What an HTTP request to the MCP endpoint says, for `Mcp::authenticate`.
+
+- `method: String`: `POST`, `DELETE`, ...
+- `path: String`
+- `headers: BTreeMap<String, String>`: The headers, their names in lower case.
+
+### Mcp
+
+MCP for an app (`crate::App::mcp`): off unless `Mcp::enabled`. `KERNABLE_MCP`
+overrides it, the transport, host and port: `off`, `on`, `stdio`, `http`, `http:<port>` or
+`http:<host>:<port>`, so operations switch it per environment without a code change.
+
+- `fn new() -> Mcp`: MCP off, with its defaults: HTTP on `127.0.0.1:7700` at `/mcp`.
+- `fn enabled(self, enabled: bool) -> Mcp`: Serve the app's tools.
+- `fn stdio(self) -> Mcp`: Over stdin and stdout instead of HTTP: the agent starts the app.
+- `fn port(self, port: u16) -> Mcp`: HTTP: the port (default 7700; 0 for any free one).
+- `fn host(self, host: impl Into<String>) -> Mcp`: HTTP: the address to listen on (default `127.0.0.1`).
+- `fn path(self, path: impl Into<String>) -> Mcp`: HTTP: the endpoint's path (default `/mcp`).
+- `fn name(self, name: impl Into<String>) -> Mcp`: The server's name for clients (default: the app's service).
+- `fn instructions(self, instructions: impl Into<String>) -> Mcp`: What the model should know about the tools as a whole.
+- `fn context(self, context: RequestContext) -> Mcp`: The request context of every call: with stdio, the person the agent works for.
+- `fn authenticate(self, f: impl Fn(&McpRequest) -> Option<RequestContext> + Send + Sync + 'static) -> Mcp`: HTTP: who the person is, from the request (its `authorization` header, say): their request context, merged over `Mcp::context`; `None` refuses the request (401).
+- `fn origin(self, origin: impl Into<String>) -> Mcp`: HTTP: a browser origin allowed to call; a request with any other `origin` is refused.
+- `fn approvals(self, domain: impl Into<String>) -> Mcp`: The domain of the approvals (`Tool::approval`), default `mcp`.
+- `fn settings(&self, env: Option<&str>) -> Result<Option<Mcp>, Error>`: These options with `env` (`KERNABLE_MCP`) applied: `None` when MCP is off.
+
+### McpTool
+
+A tool as offered: its MCP description and what it runs.
+
+- `name: String`
+- `title: Option<String>`
+- `description: String`
+- `input_schema: Value`
+- `output_schema: Option<Value>`
+- `annotations: Value`
+- `kind: &'static str`: `command`, `query` or `approval`.
+- `domain: String`
+- `tool_type: String`
+- `aggregate_type: Option<String>`
+- `once: Once`
+
+### tools_of()
+
+`fn tools_of(domains: &[Domain], approvals: &str) -> Result<Vec<McpTool>, Error>`
+
+The tools the domains declare, checked: unique names, a known aggregate for each command.
+The approvals' domain is left out; it adds the `mcp_approval` tool when a tool asks for
+approval.
+
+### check_schema()
+
+`fn check_schema(value: &Value, schema: &Value, at: &str) -> Vec<String>`
+
+What is wrong with `value` against `schema` (the keywords `Tool::input` lists); empty when
+nothing.
+
+### __mcp_command_id()
+
+`fn __mcp_command_id(tool: &McpTool, args: &Value, now_ms: i64) -> String`
+
+The command ID `command_id_of` gives, at `now_ms`: for the tests that hold every SDK to the
+same IDs.
+
+### Caller
+
+Who calls: the client (from `initialize`) and the person's request context.
+
+### McpServer
+
+The protocol: answers JSON-RPC messages with an app's tools (`crate::AppHandle::mcp`); the
+transports call `McpServer::handle`.
+
+- `fn new(kernable: Option<Kernable>, settings: Mcp, tools: Vec<McpTool>, name: &str, version: &str) -> McpServer`: A server of `tools` for `kernable` (None: answers what needs no kernel only).
+- `fn tools(&self) -> &[McpTool]`: The tools it offers.
+- `fn where_(&self) -> String`: Where it serves, for the app's overview: `stdio`, or the HTTP endpoint's URL.
+- `async fn handle(&self, message: &Value, caller: &mut Caller) -> Option<Value>`: Answers one JSON-RPC message; `None` for a notification or a response.
+
+### approvals_domain()
+
+`fn approvals_domain(name: &str) -> Domain`
+
+The approvals of an app's MCP tools (`Tool::approval`), as a domain of their own (default
+`mcp`): the aggregate `approval` (`Request`, `Approve`, `Decline`, `Finish`), the read model
+`<name>-approvals` (`GetApproval {id}`, `ListApprovals {state}`) and the reactor
+`<name>-runner`, which carries out an approved command (with its own command ID, so once) and
+records how it went. An app adds it when a tool asks for approval. The held command's data is
+kept in the vault and erased once it is carried out or declined: the command itself then
+holds it. Your middleware decides who may approve (`<name>.Approve`).
