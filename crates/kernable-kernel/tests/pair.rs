@@ -23,6 +23,16 @@ use tokio::{net::UnixListener, sync::oneshot, task::JoinHandle};
 
 const LEASE_MS: u64 = 600;
 
+/// The kernels' and the witness's logs, in the test's output: shown when a test fails (a takeover
+/// that took too long says from them what it waited for), dropped when it passes.
+fn logs() {
+    let _ = tracing_subscriber::fmt()
+        .with_test_writer()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::INFO)
+        .try_init();
+}
+
 /// Grants key `seed` on the primary `kernel`. With a lease this short, a renewal late on a
 /// loaded machine fences a primary whose standby is not in sync yet, and its log is sealed
 /// for that moment: asked again, for up to 10 s.
@@ -238,6 +248,7 @@ fn place(i: u32) -> kernable_core::proto::Command {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pair_fails_over_on_its_own_and_the_old_primary_comes_back_as_its_standby() {
+    logs();
     let dir = Dir::new("pair");
     let state = dir.0.join("witness.state");
     tokio::spawn(witness::run(WitnessConfig {
@@ -321,7 +332,12 @@ async fn a_pair_fails_over_on_its_own_and_the_old_primary_comes_back_as_its_stan
     drop(a);
     let b = tokio::time::timeout(Duration::from_secs(10), b_primary)
         .await
-        .expect("B takes over within seconds")
+        .unwrap_or_else(|_| {
+            panic!(
+                "B takes over within seconds; the witness: {:?} (the kernels' logs above)",
+                witnessed()
+            )
+        })
         .unwrap();
     let kept = witnessed();
     assert_eq!(
@@ -364,6 +380,7 @@ async fn a_pair_fails_over_on_its_own_and_the_old_primary_comes_back_as_its_stan
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_primary_alone_tells_nothing_once_its_lease_runs_out() {
+    logs();
     let dir = Dir::new("pair-alone");
     let state = dir.0.join("witness.state");
     // The kernel reaches the witness through a plug (`witness.sock` in its config).
@@ -435,6 +452,7 @@ async fn a_primary_alone_tells_nothing_once_its_lease_runs_out() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_primary_the_witness_replaced_stops() {
+    logs();
     let dir = Dir::new("pair-deposed");
     let state = dir.0.join("witness.state");
     tokio::spawn(witness::run(WitnessConfig {
@@ -497,6 +515,7 @@ async fn a_primary_the_witness_replaced_stops() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_revoked_standby_is_not_named_in_sync() {
+    logs();
     let dir = Dir::new("pair-revoked");
     let state = dir.0.join("witness.state");
     tokio::spawn(witness::run(WitnessConfig {
@@ -534,6 +553,7 @@ async fn a_revoked_standby_is_not_named_in_sync() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_switchover_hands_the_primary_role_over_without_waiting_for_the_lease() {
+    logs();
     use kernable_core::{
         proto::{SwitchoverRequest, replication_service_client::ReplicationServiceClient},
         signing, transport,
@@ -630,6 +650,7 @@ async fn a_switchover_hands_the_primary_role_over_without_waiting_for_the_lease(
 /// within two thirds of a lease, and the standby takes over once the lease ran out.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_standby_takes_over_from_a_primary_the_network_cut_off_silently() {
+    logs();
     let dir = Dir::new("pair-cut");
     let state = dir.0.join("witness.state");
     tokio::spawn(witness::run(WitnessConfig {
@@ -697,6 +718,7 @@ async fn a_standby_takes_over_from_a_primary_the_network_cut_off_silently() {
 /// standby's claim, which the standby ignores; turned to the new witness, it becomes the primary.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_old_witness_back_after_both_kernels_took_generation_2_makes_nobody_primary() {
+    logs();
     let dir = Dir::new("pair-generation");
     let state = dir.0.join("witness.state");
     let old_witness = || {
