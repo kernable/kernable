@@ -1608,14 +1608,28 @@ async fn read_request<R: tokio::io::AsyncRead + Unpin>(
 
 // --- Approvals ---------------------------------------------------------------------------------
 
+/// Who asked for a held call, as their request named them: the approved command runs so.
+fn requester(r: &RequestContext) -> Value {
+    let or_null = |s: &str| if s.is_empty() { Value::Null } else { json!(s) };
+    let mut as_ = json!({
+        "tenant": or_null(&r.sender_tenant), "identity": or_null(&r.sender_identity),
+        "account": or_null(&r.sender_account), "session": or_null(&r.sender_session),
+    });
+    if r.bypass_authorization {
+        as_["bypass"] = json!(true);
+    }
+    as_
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct ApprovalState {
     state: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     command: Option<Value>,
-    /// Who asked for it, and through which tool.
+    /// Who asked for it (as their request named them: the approved command runs so), and
+    /// through which tool.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    by: Option<Value>,
+    r#as: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tool: Option<Value>,
 }
@@ -1624,10 +1638,13 @@ struct ApprovalState {
 /// `mcp`): the aggregate `approval` (`Request`, `Approve`, `Decline`, `Finish`), the read model
 /// `<name>-approvals` (`GetApproval {id}`, `ListApprovals {state}`) and the reactor
 /// `<name>-runner`, which carries out an approved command (with its own command ID, so once) as
-/// the person who asked for it, and records how it went (the approver in
-/// `attributes["<name>.approved_by"]`). The view keeps each tenant's approvals apart. An app adds it when a tool asks for approval. The held command's data is
-/// kept in the vault and erased once it is carried out or declined: the command itself then
-/// holds it. Your middleware decides who may approve (`<name>.Approve`).
+/// the person who asked for it (their tenant, identity, account and session, as their request
+/// named them: a middleware decides it as theirs, and refuses it if their session ended
+/// meanwhile), and records how it went (the approver in `attributes["<name>.approved_by"]`). The
+/// view keeps each tenant's approvals apart. An app adds it when a tool asks for approval. The
+/// held command's data is kept in the vault and erased once it is carried out or declined: the
+/// command itself then holds it. Your middleware decides who may approve (`<name>.Approve`), and the approver also
+/// needs `<name>.Finish`: the runner records how it went in their name.
 pub fn approvals_domain(name: &str) -> Domain {
     let d = domain(name);
     let subject = {
@@ -1652,7 +1669,7 @@ pub fn approvals_domain(name: &str) -> Domain {
             *s = ApprovalState {
                 state: "pending".into(),
                 command: data.get("command").cloned(),
-                by: data.get("by").cloned(),
+                r#as: data.get("as").cloned(),
                 tool: data.get("tool").cloned(),
             };
         },
@@ -1688,7 +1705,10 @@ pub fn approvals_domain(name: &str) -> Domain {
         }
         Ok(vec![crate::NewEvent::new(
             "ApprovalRequested",
-            json!({ "tool": data["tool"], "reason": data["reason"], "command": data["command"], "by": by(ctx) }),
+            json!({
+                "tool": data["tool"], "reason": data["reason"], "command": data["command"], "by": by(ctx),
+                "as": requester(&ctx.request),
+            }),
         )])
     });
     a.command("Approve", move |s: &ApprovalState, data: Value, _, ctx| {
@@ -1697,7 +1717,7 @@ pub fn approvals_domain(name: &str) -> Domain {
             "ApprovalGranted",
             json!({
                 "by": by(ctx), "note": data.get("note"), "command": s.command,
-                "requested_by": s.by.clone().unwrap_or(Value::Null), "tool": s.tool,
+                "requested_as": s.r#as.clone().unwrap_or(Value::Null), "tool": s.tool,
             }),
         )])
     });
@@ -1854,8 +1874,14 @@ pub fn approvals_domain(name: &str) -> Domain {
                     .attributes
                     .insert("mcp.tool".into(), tool.to_owned());
             }
-            if let Some(requester) = data.get("requested_by") {
-                context.sender_identity = requester.as_str().unwrap_or("").to_owned();
+            if let Some(as_) = data.get("requested_as").filter(|v| v.is_object()) {
+                let text = |k: &str| as_.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
+                context.sender_tenant = text("tenant");
+                context.sender_identity = text("identity");
+                context.sender_account = text("account");
+                context.sender_session = text("session");
+                context.on_behalf_of = String::new();
+                context.bypass_authorization = as_.get("bypass") == Some(&Value::Bool(true));
             }
             let submitted = ctx
                 .submit(

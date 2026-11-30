@@ -679,11 +679,13 @@ def approvals_domain(name: str = "mcp") -> "Domain":
     `mcp`): the aggregate `approval` (`Request`, `Approve`, `Decline`, `Finish`), the read model
     `<name>-approvals` (`GetApproval {"id"}`, `ListApprovals {"state"?}`) and the reactor
     `<name>-runner`, which carries out an approved command (with its own command ID, so once) as
-    the person who asked for it, and records how it went (the approver in
-    `attributes["<name>.approved_by"]`). The view keeps each tenant's approvals apart.
-    `Kernable.app` adds it when a tool asks for approval. The held command's
-    data is kept in the vault and erased once it is carried out or declined: the command itself
-    then holds it. Your middleware decides who may approve (`<name>.Approve`)."""
+    the person who asked for it (their tenant, identity, account and session, as their request
+    named them: a middleware decides it as theirs, and refuses it if their session ended
+    meanwhile), and records how it went (the approver in `attributes["<name>.approved_by"]`). The
+    view keeps each tenant's approvals apart. `Kernable.app` adds it when a tool asks for
+    approval. The held command's data is kept in the vault and erased once it is carried out or
+    declined: the command itself then holds it. Your middleware decides who may approve (`<name>.Approve`), and the approver
+    also needs `<name>.Finish`: the runner records how it went in their name."""
     from . import Rejected, domain
 
     d = domain(name)
@@ -695,12 +697,12 @@ def approvals_domain(name: str = "mcp") -> "Domain":
     d.event("ApprovalGranted", 1).personal(["command"], subject)
     d.event("ApprovalClosed", 1).erases(subject)
     approval = d.aggregate("approval", {"state": "none"})
-    approval.apply("ApprovalRequested", lambda s, data: {"state": "pending", "command": data["command"], "by": data.get("by"),
+    approval.apply("ApprovalRequested", lambda s, data: {"state": "pending", "command": data["command"], "as": data.get("as"),
                                                          "tool": data.get("tool")})
     approval.apply("ApprovalGranted", lambda s, data: {**s, "state": "granted"})
     approval.apply("ApprovalDeclined", lambda s, data: {**s, "state": "declined"})
     approval.apply("ApprovalCarriedOut", lambda s, data: {**s, "state": "done"})
-    approval.apply("ApprovalClosed", lambda s, data: {"state": s["state"], "by": s.get("by"), "tool": s.get("tool")})
+    approval.apply("ApprovalClosed", lambda s, data: {"state": s["state"], "as": s.get("as"), "tool": s.get("tool")})
 
     def undecided(s) -> None:
         if s["state"] == "none":
@@ -711,13 +713,19 @@ def approvals_domain(name: str = "mcp") -> "Domain":
     def request(s, data, cmd, ctx):
         if s["state"] != "none":
             raise Rejected("this approval exists already", "approval_exists")
+        r = ctx.request
+        # Who asked, as their request named them: the approved command runs so.
+        as_ = {"tenant": r.sender_tenant or None, "identity": r.sender_identity or None,
+               "account": r.sender_account or None, "session": r.sender_session or None}
+        if r.bypass_authorization:
+            as_["bypass"] = True
         return [{"type": "ApprovalRequested", "data": {"tool": data["tool"], "reason": data["reason"], "command": data["command"],
-                                                       "by": ctx.request.sender_identity or None}}]
+                                                       "by": r.sender_identity or None, "as": as_}}]
 
     def approve_(s, data, cmd, ctx):
         undecided(s)
         return [{"type": "ApprovalGranted", "data": {"by": ctx.request.sender_identity or None, "note": (data or {}).get("note"),
-                                                     "command": s["command"], "requested_by": s.get("by"), "tool": s.get("tool")}}]
+                                                     "command": s["command"], "requested_as": s.get("as"), "tool": s.get("tool")}}]
 
     def decline_(s, data, cmd, ctx):
         undecided(s)
@@ -781,8 +789,11 @@ def approvals_domain(name: str = "mcp") -> "Domain":
         if data.get("tool"):
             attributes["mcp.tool"] = data["tool"]
         context = replace(follow, attributes=attributes)
-        if "requested_by" in data:
-            context = replace(context, sender_identity=data["requested_by"] or "")
+        as_ = data.get("requested_as")
+        if as_:
+            context = replace(context, sender_tenant=as_.get("tenant") or "", sender_identity=as_.get("identity") or "",
+                              sender_account=as_.get("account") or "", sender_session=as_.get("session") or "",
+                              on_behalf_of="", bypass_authorization=bool(as_.get("bypass")))
         try:
             events = ctx.submit(held["aggregateType"], held["aggregateId"], held["type"], held.get("data"), id=held["id"],
                                 domain=held["domain"], context=context)

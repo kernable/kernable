@@ -304,9 +304,11 @@ course. A query answers with its data.
 
 `approval` holds a call for a person: return a reason (or `true`) and the command does not run
 yet. The model gets an approval ID and can ask `mcp_approval` how it stands; once a person
-approves it in your application, the command runs, once, as the person the agent worked for
-(their permissions still apply), with the approver in `attributes["mcp.approved_by"]`, and the
-approval records how it went. Each tenant sees only its own approvals.
+approves it in your application, the command runs, once, as the person the agent worked for:
+with their tenant, identity, account and session as their call named them, so your middleware
+decides it as theirs (with the kit: refused if their session ended or their permission went
+meanwhile). The approver is in `attributes["mcp.approved_by"]`, and the approval records how it
+went. Each tenant sees only its own approvals.
 
 ::: code-group
 ```ts [TypeScript]
@@ -346,8 +348,10 @@ when a tool asks for approval: the aggregate `approval` (`Request`, `Approve`, `
 `Finish`), the read model `mcp-approvals` (`GetApproval`, `ListApprovals`) and the reactor
 `mcp-runner`, which carries out an approved command. The held command's data is kept in the
 [vault](../concepts/data) and erased once the command ran or was declined. Your middleware decides
-who may approve (`mcp.Approve`, `mcp.Decline`); the app's key needs the grants for the `mcp`
-domain like for its own.
+who may approve (`mcp.Approve`, `mcp.Decline`), and the runner records how an approved call went
+in the approver's name, so whoever may approve also needs `mcp.Finish`. The people an agent works
+for need `mcp.Request` (asking) and `mcp.GetApproval` (how it stands). The app's key needs the
+grants for the `mcp` domain like for its own.
 
 ## What MCP is not here
 

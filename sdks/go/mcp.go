@@ -1039,8 +1039,18 @@ type ApprovalRow struct {
 type approvalState struct {
 	State   string         `json:"state"`
 	Command map[string]any `json:"command,omitempty"`
-	By      *string        `json:"by,omitempty"`
+	As      *requester     `json:"as,omitempty"`
 	Tool    string         `json:"tool,omitempty"`
+}
+
+// requester is who asked for a held call, as their request named them: the approved command
+// runs so.
+type requester struct {
+	Tenant   *string `json:"tenant"`
+	Identity *string `json:"identity"`
+	Account  *string `json:"account"`
+	Session  *string `json:"session"`
+	Bypass   bool    `json:"bypass,omitempty"`
 }
 
 func nonEmpty(s string) *string {
@@ -1054,10 +1064,12 @@ func nonEmpty(s string) *string {
 // their own (default mcp): the aggregate approval (Request, Approve, Decline, Finish), the read
 // model <name>-approvals (GetApproval {id}, ListApprovals {state}) and the reactor
 // <name>-runner, which carries out an approved command (with its own command ID, so once) as the
-// person who asked for it, and records how it went (the approver in
-// attributes["<name>.approved_by"]). The view keeps each tenant's approvals apart. Client.App adds it when a tool asks for approval. The held command's data
+// person who asked for it (their tenant, identity, account and session, as their request named
+// them: a middleware decides it as theirs, and refuses it if their session ended meanwhile), and
+// records how it went (the approver in attributes["<name>.approved_by"]). The view keeps each tenant's approvals apart. Client.App adds it when a tool asks for approval. The held command's data
 // is kept in the vault and erased once it is carried out or declined: the command itself then
-// holds it. Your middleware decides who may approve (<name>.Approve).
+// holds it. Your middleware decides who may approve (<name>.Approve), and the approver also needs
+// <name>.Finish: the runner records how it went in their name.
 func ApprovalsDomain(name string) *Domain {
 	if name == "" {
 		name = "mcp"
@@ -1070,10 +1082,10 @@ func ApprovalsDomain(name string) *Domain {
 	a := NewAggregate(d, "approval", approvalState{State: "none"})
 	Apply(a, "ApprovalRequested", func(_ *ApplyContext, s *approvalState, data struct {
 		Command map[string]any `json:"command"`
-		By      *string        `json:"by"`
+		As      *requester     `json:"as"`
 		Tool    string         `json:"tool"`
 	}) {
-		*s = approvalState{State: "pending", Command: data.Command, By: data.By, Tool: data.Tool}
+		*s = approvalState{State: "pending", Command: data.Command, As: data.As, Tool: data.Tool}
 	})
 	Apply(a, "ApprovalGranted", func(_ *ApplyContext, s *approvalState, _ json.RawMessage) { s.State = "granted" })
 	Apply(a, "ApprovalDeclined", func(_ *ApplyContext, s *approvalState, _ json.RawMessage) { s.State = "declined" })
@@ -1095,8 +1107,11 @@ func ApprovalsDomain(name string) *Domain {
 		if s.State != "none" {
 			return nil, Reject("approval_exists", "this approval exists already")
 		}
+		r := ctx.Request
+		as := requester{Tenant: nonEmpty(r.SenderTenant), Identity: nonEmpty(r.SenderIdentity), Account: nonEmpty(r.SenderAccount),
+			Session: nonEmpty(r.SenderSession), Bypass: r.BypassAuthorization}
 		return Events(Event("ApprovalRequested", map[string]any{
-			"tool": data["tool"], "reason": data["reason"], "command": data["command"], "by": nonEmpty(ctx.Request.SenderIdentity),
+			"tool": data["tool"], "reason": data["reason"], "command": data["command"], "by": nonEmpty(r.SenderIdentity), "as": as,
 		})), nil
 	})
 	Handle(a, "Approve", func(ctx *CommandContext, s approvalState, data note) ([]NewEvent, error) {
@@ -1104,7 +1119,7 @@ func ApprovalsDomain(name string) *Domain {
 			return nil, err
 		}
 		return Events(Event("ApprovalGranted", map[string]any{"by": nonEmpty(ctx.Request.SenderIdentity), "note": data.Note, "command": s.Command,
-			"requested_by": s.By, "tool": nonEmpty(s.Tool)})), nil
+			"requested_as": s.As, "tool": nonEmpty(s.Tool)})), nil
 	})
 	Handle(a, "Decline", func(ctx *CommandContext, s approvalState, data note) ([]NewEvent, error) {
 		if err := undecided(s); err != nil {
@@ -1212,9 +1227,9 @@ func ApprovalsDomain(name string) *Domain {
 			Data          json.RawMessage `json:"data"`
 			ID            string          `json:"id"`
 		} `json:"command"`
-		By          *string         `json:"by"`
-		RequestedBy json.RawMessage `json:"requested_by"`
-		Tool        *string         `json:"tool"`
+		By          *string    `json:"by"`
+		RequestedAs *requester `json:"requested_as"`
+		Tool        *string    `json:"tool"`
 	}) error {
 		held := data.Command
 		if held == nil {
@@ -1234,13 +1249,15 @@ func ApprovalsDomain(name string) *Domain {
 			attributes["mcp.tool"] = *data.Tool
 		}
 		rc.Attributes = attributes
-		if len(data.RequestedBy) > 0 {
-			var requester *string
-			_ = json.Unmarshal(data.RequestedBy, &requester)
-			rc.SenderIdentity = ""
-			if requester != nil {
-				rc.SenderIdentity = *requester
+		if as := data.RequestedAs; as != nil {
+			text := func(p *string) string {
+				if p == nil {
+					return ""
+				}
+				return *p
 			}
+			rc.SenderTenant, rc.SenderIdentity, rc.SenderAccount, rc.SenderSession = text(as.Tenant), text(as.Identity), text(as.Account), text(as.Session)
+			rc.OnBehalfOf, rc.BypassAuthorization = "", as.Bypass
 		}
 		result := map[string]any{"committed": true}
 		events, err := ctx.Submit(Command{Domain: held.Domain, AggregateType: held.AggregateType, AggregateID: held.AggregateID, Type: held.Type,
