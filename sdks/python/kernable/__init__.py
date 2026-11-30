@@ -61,13 +61,19 @@ from .messages import (  # noqa: E402
     query_target as _query_target, to_wire as _to_wire,
 )
 from .processes import Process, Value, value  # noqa: E402
+from .mcp import (  # noqa: E402
+    APPROVAL_TOOL, MCP_VERSIONS, Mcp, McpServer, Tool, approvals_domain, approve, check_schema, decline, mcp_settings, tool_of,
+    tools_of,
+)
 
 __all__ = ["PROTOCOL", "waits_for_switch", "Event", "Command", "Query", "StoredEvent", "Aggregate", "AggregateType", "MiddlewareContext", "App", "ApplyContext", "CacheClient", "CancelOutcome", "Check", "ClientClosed", "CommandContext", "CommandMeta",
            "CommandSchema", "QuerySchema", "Target",
            "Data", "DataClient", "Domain", "Listed", "Listing",
            "EventMeta", "EventSchema", "HeldKey", "Index", "Kernable", "Key", "Listener", "ListenerContext", "ListenerHandle", "Manifest", "NotDue", "NotSettled", "Outcome",
            "Process", "QueryContext", "QueryMeta", "QueryOutcome", "RegisteredProcess", "Rejected", "RequestContext", "Requirement", "Store", "StoredEventMeta", "Subscription", "Tls", "Worker",
-           "Value", "domain", "reindex_type", "value"]
+           "Value", "domain", "reindex_type", "value",
+           "APPROVAL_TOOL", "MCP_VERSIONS", "Mcp", "McpServer", "Tool", "approvals_domain", "approve", "check_schema", "decline", "mcp_settings",
+           "tools_of"]
 
 #: The key of a channel in `Kernable._seen`: the builtin `id`, which a parameter named `id` (a
 #: command ID) would hide inside the method that keeps it.
@@ -753,6 +759,10 @@ class CommandSchema:
             raise ValueError(f"command types are unqualified within their domain, not {type!r}")
         self.type = type
         self.vault = _VaultFields()
+        #: How it is offered to AI agents as an MCP tool, if at all; see `tool`.
+        self.tool_of: Tool | None = None
+        #: The command class it was declared from, if any.
+        self.cls = None
 
     def personal(self, fields: list[str], subject: Callable) -> "CommandSchema":
         """Keeps these top-level fields in the vault as personal data of `subject`; see
@@ -766,6 +776,13 @@ class CommandSchema:
         """Keeps these top-level fields (passwords, one-time tokens) in the vault only until the
         command completed. The handler gets them in clear; the stored command keeps a reference."""
         self.vault.secret.extend(fields)
+        return self
+
+    def tool(self, description: str, **options) -> "CommandSchema":
+        """Offers the command to AI agents as an MCP tool, described for the model (see
+        `kernable.mcp.Tool` for the options: `input`, `once`, `approval`, ...): served when the
+        app's MCP is on (`Kernable.app(mcp=...)`). Command classes declare it as `tool = {...}`."""
+        self.tool_of = Tool(description=description, **options)
         return self
 
 
@@ -782,6 +799,10 @@ class QuerySchema:
         self.type = type
         #: The aggregate the query is about, `(aggregate_type, field)`; see `target`.
         self.target_of: tuple[str, str] | None = None
+        #: How it is offered to AI agents as an MCP tool, if at all; see `tool`.
+        self.tool_of: Tool | None = None
+        #: The query class it was declared from, if any.
+        self.cls = None
 
     def target(self, aggregate_type: str, field: str) -> "QuerySchema":
         """The query is about one aggregate of `aggregate_type` (`order`, or qualified
@@ -789,6 +810,13 @@ class QuerySchema:
         with the query, signed, and a middleware decides on it as on a command's aggregate.
         Clients that ask it need the domain: `kernable.use(domain)`."""
         self.target_of = (aggregate_type, field)
+        return self
+
+    def tool(self, description: str, **options) -> "QuerySchema":
+        """Offers the query to AI agents as a read-only MCP tool, described for the model (see
+        `kernable.mcp.Tool`; `output` describes the answer). Query classes declare it as
+        `tool = {...}`."""
+        self.tool_of = Tool(description=description, **options)
         return self
 
 
@@ -924,8 +952,9 @@ class Domain:
 
     def command(self, type: str) -> CommandSchema:
         """Declares which fields of `type` commands the vault keeps (`personal`, `secret`); see
-        `CommandSchema`. Clients that submit them need the domain: `kernable.use(domain)`."""
-        spec = CommandSchema(type)
+        `CommandSchema`, and whether it is an MCP tool (`tool`). Clients that submit them need the
+        domain: `kernable.use(domain)`. Declared already, it returns that declaration."""
+        spec = self.commands.get(type) or CommandSchema(type)
         self.commands[type] = spec
         return spec
 
@@ -944,8 +973,9 @@ class Domain:
     def query(self, type: str) -> QuerySchema:
         """Declares what `type` queries (unqualified) are about: returns the `QuerySchema` to chain
         `target` on. Query classes declare it as `target` instead. Clients that ask such queries
-        by name need the domain: `kernable.use(domain)`."""
-        spec = QuerySchema(type)
+        by name need the domain: `kernable.use(domain)`. Declared already, it returns that
+        declaration."""
+        spec = self.queries.get(type) or QuerySchema(type)
         self.queries[type] = spec
         return spec
 
@@ -1171,6 +1201,9 @@ class AggregateType:
         if _is_message_class(command_type, Command):
             cls = command_type
             name = _declare_command(cls, self.commands, CommandSchema)
+            declared = tool_of(cls.__dict__.get("tool"))
+            if declared is not None and self.commands[name].tool_of is None:
+                self.commands[name].tool_of, self.commands[name].cls = declared, cls
             _bind(cls, self.domain, self._schemas(), self.name)
             if requires is not None:
                 given = requires
@@ -2060,7 +2093,7 @@ class Kernable:
 
     def app(self, *, domains: Iterable[Domain], service: str | None = None, version: str | None = None,
             description: str | None = None, metadata: dict[str, str] | None = None,
-            switch: str | None = None) -> "App":
+            switch: str | None = None, mcp: Mcp | None = None) -> "App":
         """An app made of whole domains: every aggregate, read model and reactor defined on them.
         `run()` on it applies the service's membership (the domains' aggregates as workers, their
         read models and reactors as listeners, those with a middleware as middlewares, their
@@ -2075,13 +2108,28 @@ class Kernable:
         one that serves it (see `apply`): by default (`"caught-up"`) once its read models have
         caught up, if the deployment never served before; meanwhile it runs beside the serving
         deployment, its workers idle and its read models building. One that served before (an
-        older deployment's app restarting) runs beside until an operator rolls back. Default: `KERNABLE_SWITCH`, else `"caught-up"`. Raises `ValueError` if
-        neither `service` nor the client names a service, or for an unknown `switch`."""
+        older deployment's app restarting) runs beside until an operator rolls back. Default: `KERNABLE_SWITCH`, else `"caught-up"`.
+
+        `mcp` offers the commands and queries declared with a tool to AI agents over MCP (see
+        `kernable.mcp.Mcp`): off unless `enabled` or `KERNABLE_MCP` switches it on; `run()`
+        serves it alongside the worker and listeners. Raises `ValueError` if
+        neither `service` nor the client names a service, for an unknown `switch`, or for a tool
+        that cannot be offered (no description, no aggregate, a name twice)."""
         switch = _switch(switch if switch is not None else os.environ.get("KERNABLE_SWITCH") or "caught-up")
         service = service or self._service
         if not service:
             raise ValueError("an app needs a service: pass `service` or set it on the client (KERNABLE_SERVICE)")
         domains = list(domains)
+        # MCP on: its tools, checked now so a bad declaration fails at the start, and the
+        # approvals' domain when a tool asks for approval.
+        settings = mcp_settings(mcp)
+        server = None
+        if settings is not None:
+            tools = tools_of(domains, settings.approvals)
+            if any(t.tool.approval for t in tools) and not any(d.name == settings.approvals for d in domains):
+                domains.append(approvals_domain(settings.approvals))
+            self.use(*domains)
+            server = McpServer(self, settings, tools, settings.name or service, version or "0")
         aggregates = [a for d in domains for a in d.aggregates]
         listeners = [l for d in domains for l in d.listeners]
         durable = [l for l in listeners if not l.live]
@@ -2094,7 +2142,7 @@ class Kernable:
                             deployment=self._deployment, switch=switch)
         worker = Worker._new(self._parts, self._key, aggregates, self._log, service, self._deployment) if aggregates else None
         handles = [ListenerHandle._new(self._parts, self._key, l, self._log, service, self) for l in listeners]
-        return App(self, manifest, worker, handles, [d.name for d in domains])
+        return App(self, manifest, worker, handles, [d.name for d in domains], server)
 
     def apply(self, *, service: str | None = None, workers: Iterable[AggregateType] = (),
               listeners: Iterable["Listener"] = (), middlewares: Iterable["Listener"] = (),
@@ -2710,9 +2758,11 @@ class App:
     membership."""
 
     def __init__(self, k: Kernable, manifest: Manifest, worker: "Worker | None",
-                 listeners: list["ListenerHandle"], domains: Iterable[str] = ()):
+                 listeners: list["ListenerHandle"], domains: Iterable[str] = (), mcp: McpServer | None = None):
         """Use `Kernable.app`."""
         self._kernable = k
+        #: The MCP server, when the app's MCP is on (`Kernable.app(mcp=...)`).
+        self.mcp = mcp
         self._log = k._log
         # The names of the app's domains.
         self._domains = set(domains)
@@ -2789,6 +2839,10 @@ class App:
             threading.Thread(target=switch_later, name="kernable switch", daemon=True).start()
         for s in self._streams:
             s.announce = False
+        if self.mcp is not None:
+            # stdio: the agent that started the app is gone once its input ends.
+            self.mcp.on_closed = self.stop
+            self.mcp.start()
         errors: list[BaseException] = []
 
         def overview() -> None:
@@ -2839,6 +2893,8 @@ class App:
         self._stopped = True
         for s in self._streams:
             s.stop()
+        if self.mcp is not None:
+            self.mcp.stop()
 
     def _overview(self, ms: int) -> None:
         log = self._log
@@ -2872,6 +2928,7 @@ class App:
             log.style(1, header),
             f"  {'kernel':<10}  {log.peer}",
             f"  {'membership':<10}  applied: {', '.join(listed)}",
+            *([f"  {'mcp':<10}  {self.mcp.where} · {len(self.mcp.tools)} tool{'' if len(self.mcp.tools) == 1 else 's'}"] if self.mcp else []),
             "",
         ]
         for kind, name, (first, *rest) in rows:
@@ -3380,6 +3437,11 @@ class Listener:
             target = _query_target(cls)
             if target and cls.type_name() not in self.domain.queries:
                 self.domain.query(cls.type_name()).target(*target)
+            declared = tool_of(cls.__dict__.get("tool"))
+            if declared is not None:
+                spec = self.domain.query(cls.type_name())
+                if spec.tool_of is None:
+                    spec.tool_of, spec.cls = declared, cls
 
             def wrap(f: Callable) -> Callable:
                 return lambda data, qry=None, ctx=None: _to_wire(_call(f, cls.from_wire(data), qry, ctx))

@@ -32,9 +32,32 @@ shop.command("Place").tool({
 });
 shop.query("ListOrders").tool({ description: "The orders placed so far" });
 ```
+```python [Python]
+shop = domain("shop")
+
+def place(state, data):
+    if data["euros"] > 5000:
+        raise Rejected("orders over €5,000 are not allowed", "limit_exceeded")
+    return [{"type": "OrderPlaced", "data": data}]
+
+shop.aggregate("order", {"placed": False}).command("Place", place)
+
+shop.command("Place").tool(
+    "Orders material from the supplier. Up to €1,000 at once, up to €5,000 with a person's approval.",
+    input={
+        "type": "object",
+        "properties": {"sku": {"type": "string"}, "qty": {"type": "integer", "minimum": 1}, "euros": {"type": "number", "minimum": 0}},
+        "required": ["sku", "qty", "euros"],
+        "additionalProperties": False,
+    },
+    approval=lambda i: 1000 < i["euros"] <= 5000 and "orders over €1,000 need a person's approval",
+)
+shop.query("ListOrders").tool("The orders placed so far")
+```
 :::
 
-Command and query classes declare the same as `static tool = { … }`. A tool is named
+Command and query classes declare the same as `static tool = { … }` (TypeScript) or
+`tool = {"description": …}` (Python). A tool is named
 `<domain>_<type>` (`shop_Place`) unless you name it (`name`).
 
 The SDK checks every call against the input schema before anything is sent (`type`,
@@ -57,6 +80,18 @@ await kernable.app({
   },
 }).run();
 ```
+```python [Python]
+k.app(
+    service="shop",
+    domains=[shop],
+    mcp=Mcp(
+        enabled=True,
+        transport="http",  # or "stdio"
+        port=7700,
+        authenticate=lambda request: RequestContext(sender_identity=who_is(request.headers["authorization"])),
+    ),
+).run()
+```
 :::
 
 `KERNABLE_MCP` overrides the app's setting, so each environment decides without a code change:
@@ -74,7 +109,7 @@ stdio the app stops once the agent closes its input; everything the SDK logs goe
 An agent that starts your app over stdio, in its MCP configuration:
 
 ```json
-{ "mcpServers": { "shop": { "command": "node", "args": ["app.ts"], "env": { "KERNABLE_MCP": "stdio" } } } }
+{ "mcpServers": { "shop": { "command": "python", "args": ["app.py"], "env": { "KERNABLE_MCP": "stdio" } } } }
 ```
 
 ## Who acts
@@ -129,6 +164,13 @@ import { approve, decline } from "@kernable/sdk";
 const pending = await kernable.query({ domain: "mcp", type: "ListApprovals", data: { state: "pending" } });
 await approve(kernable, id, { note: "ok", context: { senderIdentity: "bob" } });
 await decline(kernable, other, { note: "too dear", context: { senderIdentity: "bob" } });
+```
+```python [Python]
+from kernable import approve, decline
+
+pending = k.query("mcp", "ListApprovals", {"state": "pending"})
+approve(k, id, note="ok", context=RequestContext(sender_identity="bob"))
+decline(k, other, note="too dear", context=RequestContext(sender_identity="bob"))
 ```
 :::
 

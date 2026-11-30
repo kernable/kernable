@@ -108,6 +108,10 @@ test("input is checked against the schema's keywords", () => {
 test("a retried call is the same command: by request_id, or by its arguments on the same day", () => {
   const { d } = shop();
   const [place, cancel] = toolsOf([d]);
+  // The same IDs in every SDK (their tests hold them too), so an app may move between languages.
+  assert.equal(commandIdOf(place, { sku: "a", request_id: "r1" }), "mcp-54407fa335688aaa4dadcd6f679e5902");
+  const fixture = { sku: "ä", qty: 2, euros: 7.5, tags: ["x", null], nested: { b: 1, a: 2 }, request_id: "ignored" };
+  assert.equal(commandIdOf({ ...place, once: "args" }, fixture, Date.UTC(2026, 10, 30, 8)), "mcp-855c3801138b4bec94e33c54c906266c");
   assert.equal(commandIdOf(place, { sku: "a", request_id: "r1" }), commandIdOf(place, { sku: "b", request_id: "r1" }));
   assert.notEqual(commandIdOf(place, { request_id: "r1" }), commandIdOf(place, { request_id: "r2" }));
   const byArgs = { ...place, once: "args" as const };
