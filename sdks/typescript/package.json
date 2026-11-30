@@ -1,6 +1,6 @@
 {
   "name": "@kernable/sdk",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "kernable SDK for TypeScript: event-sourced business logic in TypeScript on the kernable kernel",
   "keywords": [
     "event-sourcing",
