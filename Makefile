@@ -83,7 +83,8 @@ docs:
 # tutorial's part 9) and generated stubs.
 py:
 	cd sdks/python && { test -d .venv || { python3 -m venv .venv && .venv/bin/pip install -q -r requirements.txt -r ../../kits/python/requirements.txt; }; } \
-		&& .venv/bin/python -m grpc_tools.protoc -I../../proto --python_out=. --grpc_python_out=. kernable/v1/kernable.proto
+		&& .venv/bin/python -m grpc_tools.protoc -I../../proto --python_out=. --grpc_python_out=. kernable/v1/kernable.proto \
+		&& .venv/bin/python check_grpc_floor.py
 
 # Builds the npm and Python packages and runs them, installed, against a kernel (needs network).
 check-packages:

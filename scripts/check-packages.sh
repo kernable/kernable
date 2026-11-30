@@ -30,7 +30,9 @@ KERNEL_PID=$!
 for _ in $(seq 50); do [ -S k.sock ] && break; sleep 0.1; done
 
 # Python: a read model of the demo domain answering demo.GetTotal, installed from the wheel.
-python3 -m venv py && py/bin/pip install -q --disable-pip-version-check kernable_sdk-*.whl
+# With the oldest grpcio the package allows: its generated code must run on it.
+GRPC_FLOOR=$(sed -n 's/.*"grpcio>=\([0-9.]*\)".*/\1/p' "$ROOT/sdks/python/pyproject.toml")
+python3 -m venv py && py/bin/pip install -q --disable-pip-version-check kernable_sdk-*.whl "grpcio==$GRPC_FLOOR.*"
 # Each package carries its kit: `kernable-sdk add kit` copies it into a project.
 (mkdir kit-py && cd kit-py && ../py/bin/kernable-sdk add kit >/dev/null && [ -f kit/README.md ]) \
   || { echo "the Python package has no kit (kernable-sdk add kit)" >&2; exit 1; }
