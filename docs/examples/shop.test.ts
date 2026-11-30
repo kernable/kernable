@@ -41,13 +41,17 @@ const PROCESSES: [part: number, name: string, listeners: string[]][] = [
   [3, "read-models", ["customers", "orders"]],
   [4, "confirmations", ["confirmations"]],
   [6, "guard", ["guard"]],
+  [11, "agent", ["mcp-approvals", "mcp-runner"]],
 ];
 
 async function run(part: number, langs: Record<string, Lang>, client: Lang, expected = `${HERE}${client}/part${part}.out`) {
-  const kernel = new TestKernel(["shop.*"], [], { metrics: true, processes: part >= 10 });
+  // Part 11: the agent's approvals are a domain of their own (mcp).
+  const kernel = new TestKernel(part >= 11 ? ["shop.*", "mcp.*"] : ["shop.*"], [], { metrics: true, processes: part >= 10 });
   await kernel.start();
-  // Part 10: an unpaid order is cancelled after 2 seconds instead of 3 days.
-  const env = { ...ENV, KERNABLE_URL: kernel.url, PAY_WITHIN: "2s" };
+  // Part 10: an unpaid order is cancelled after 2 seconds instead of 3 days. Part 11: the agent's
+  // MCP endpoint on a free port, switched on and placed by KERNABLE_MCP.
+  const port = await freePort();
+  const env = { ...ENV, KERNABLE_URL: kernel.url, PAY_WITHIN: "2s", KERNABLE_MCP: `http:${port}`, MCP_URL: `http://127.0.0.1:${port}/mcp` };
   const running: ChildProcess[] = [];
   try {
     const listeners: string[] = [];
@@ -118,6 +122,11 @@ async function part9(lang: Lang) {
 
 for (const lang of ["ts", "py", "rs", "go"] as const) {
   test(`part 9 in ${LANGUAGES[lang]}: accounts and sign-in with the kit`, () => part9(lang));
+}
+
+// Part 11: the agent's MCP endpoint in each language; the agent (an MCP client) is the same.
+for (const lang of ["ts", "py", "rs", "go"] as const) {
+  test(`part 11 with the MCP endpoint in ${LANGUAGES[lang]}`, () => run(11, { agent: lang }, "ts", `${HERE}ts/part11.out`));
 }
 
 test("part 5: the same shop with every process in any language", async () => {

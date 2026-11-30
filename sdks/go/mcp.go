@@ -225,7 +225,7 @@ func ToolsOf(domains []*Domain, approvals string) ([]MCPTool, error) {
 		if d.Name == approvals {
 			continue
 		}
-		for _, typ := range slices.Sorted(maps.Keys(d.commands)) {
+		for _, typ := range d.commandOrder {
 			o := d.commands[typ].tool
 			if o == nil {
 				continue
@@ -266,7 +266,7 @@ func ToolsOf(domains []*Domain, approvals string) ([]MCPTool, error) {
 			tools = append(tools, t)
 			approval = approval || o.Approval != nil
 		}
-		for _, typ := range slices.Sorted(maps.Keys(d.queries)) {
+		for _, typ := range d.queryOrder {
 			o := d.queries[typ].tool
 			if o == nil {
 				continue
@@ -843,13 +843,14 @@ func (s *MCPServer) call(ctx context.Context, t *MCPTool, args map[string]any, c
 		if err != nil {
 			return failed(err)
 		}
+		// An object goes on as the read model wrote it, its fields in their order.
+		if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 && trimmed[0] == '{' {
+			return map[string]any{"content": []any{map[string]any{"type": "text", "text": string(trimmed)}}, "structuredContent": json.RawMessage(trimmed)}
+		}
 		var answered any
 		dec := json.NewDecoder(bytes.NewReader(raw))
 		dec.UseNumber()
 		_ = dec.Decode(&answered)
-		if m, ok := answered.(map[string]any); ok {
-			return answer(m, "")
-		}
 		return answer(map[string]any{"result": answered}, "")
 	}
 	commandID := commandIDOf(t, args, time.Now())

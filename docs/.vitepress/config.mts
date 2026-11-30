@@ -26,6 +26,7 @@ const SIDEBAR = [
           { text: "8. Operate", link: "/tutorial/shop/8-operate" },
           { text: "9. Accounts and sign-in", link: "/tutorial/shop/9-sign-in" },
           { text: "10. A business process", link: "/tutorial/shop/10-process" },
+          { text: "11. An AI agent", link: "/tutorial/shop/11-agent" },
         ],
       },
     ],

@@ -1,0 +1,13 @@
+tools: shop_Place, shop_AddItem, shop_Submit, shop_GetOrder, mcp_approval
+placed order-54407fa335688aaa
+apples: true
+pears: pending (more than 10 of one item need the customer's approval)
+wrong input: invalid_input: input.qty: at least 1
+for c2: forbidden: AddItem is not allowed for c2
+pears: carried_out by c1
+{
+  id: 'order-54407fa335688aaa',
+  customerId: 'c1',
+  status: 'draft',
+  items: { apple: 2, pear: 12 }
+}

@@ -35,13 +35,15 @@ func ReindexType(aggregateType string) string { return reindexPrefix + aggregate
 // a programming error (a malformed name, a type defined twice), as regexp.MustCompile does.
 type Domain struct {
 	// The domain's name: shop.
-	Name       string
-	events     map[string]*EventSchema
-	commands   map[string]*CommandSchema
-	queries    map[string]*QuerySchema
-	aggregates []aggregateDef
-	listeners  []*Listener
-	processes  []*ProcessBuilder
+	Name     string
+	events   map[string]*EventSchema
+	commands map[string]*CommandSchema
+	queries  map[string]*QuerySchema
+	// The command and query types in the order first declared: MCP offers tools in this order.
+	commandOrder, queryOrder []string
+	aggregates               []aggregateDef
+	listeners                []*Listener
+	processes                []*ProcessBuilder
 }
 
 // NewDomain creates a domain named name: a letter, then letters, digits, `_` or `-`. Processes
@@ -136,6 +138,7 @@ func (d *Domain) Command(commandType string) *CommandSchema {
 	}
 	def := &CommandSchema{Type: commandType}
 	d.commands[commandType] = def
+	d.commandOrder = append(d.commandOrder, commandType)
 	return def
 }
 
@@ -175,6 +178,7 @@ func (d *Domain) Query(queryType string) *QuerySchema {
 	}
 	def := &QuerySchema{Type: queryType}
 	d.queries[queryType] = def
+	d.queryOrder = append(d.queryOrder, queryType)
 	return def
 }
 

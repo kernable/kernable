@@ -13,6 +13,10 @@ test = false
 doctest = false
 
 [[bin]]
+name = "agent"
+test = false
+
+[[bin]]
 name = "api"
 test = false
 

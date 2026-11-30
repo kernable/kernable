@@ -91,16 +91,16 @@ func TestOnlyDeclaredCommandsAndQueriesBecomeToolsWithRequestIDForOnceField(t *t
 	for _, tool := range tools {
 		names = append(names, tool.Name+":"+tool.Kind)
 	}
-	// Commands in the order of their types, then queries, then the approval status.
-	if want := []string{"shop_Cancel:command", "shop_Place:command", "shop_GetOrder:query", "mcp_approval:approval"}; !reflect.DeepEqual(names, want) {
+	// Commands in the order declared, then queries, then the approval status.
+	if want := []string{"shop_Place:command", "shop_Cancel:command", "shop_GetOrder:query", "mcp_approval:approval"}; !reflect.DeepEqual(names, want) {
 		t.Fatalf("tools %v, want %v", names, want)
 	}
-	place := tools[1]
+	place := tools[0]
 	if place.AggregateType != "order" || !reflect.DeepEqual(place.InputSchema["required"], []string{"sku", "euros", "request_id"}) {
 		t.Fatalf("place: %+v", place)
 	}
-	if tools[0].Annotations["destructiveHint"] != true || tools[0].InputSchema["required"] != nil {
-		t.Fatalf("cancel: %+v", tools[0])
+	if tools[1].Annotations["destructiveHint"] != true || tools[1].InputSchema["required"] != nil {
+		t.Fatalf("cancel: %+v", tools[1])
 	}
 	if tools[2].Annotations["readOnlyHint"] != true {
 		t.Fatal("a query is read-only")
@@ -179,7 +179,7 @@ func TestInputIsCheckedAgainstTheSchemasKeywords(t *testing.T) {
 
 func TestARetriedCallIsTheSameCommandTheSameInEverySDK(t *testing.T) {
 	tools, _ := ToolsOf([]*Domain{mcpShop()}, "")
-	cancel, place := tools[0], tools[1]
+	place, cancel := tools[0], tools[1]
 	// The same IDs as the TypeScript and Python SDKs compute (their tests hold them too).
 	if id := commandIDOf(&place, map[string]any{"sku": "a", "request_id": "r1"}, time.Now()); id != "mcp-54407fa335688aaa4dadcd6f679e5902" {
 		t.Fatal(id)
