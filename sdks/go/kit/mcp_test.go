@@ -23,12 +23,24 @@ func TestTheKitsCopyOfMCPToolsJSONIsTheSharedFixture(t *testing.T) {
 	}
 }
 
-func TestTheKitOffersNoToolUntilAnAppNamesItsAreaThenExactlyTheFiles(t *testing.T) {
+func TestTheKitOffersItsReadsWithMCPOnItsWritesOnceAllowedExactlyTheFiles(t *testing.T) {
 	domains := KitDomains()
-	if tools, err := kernable.ToolsOf(domains, ""); err != nil || len(tools) != 0 {
-		t.Fatal(tools, err)
+	file := KitTools()
+	reads, writes := 0, 0
+	for _, k := range file {
+		if k.Area == "" {
+			reads++
+		} else {
+			writes++
+		}
+		if k.Kind == "command" && k.Area == "" {
+			t.Fatalf("%s: every write needs allowing", k.Type)
+		}
 	}
-	tools, err := kernable.ToolsOf(domains, "", "kit.directory", "kit.groups", "kit.invitations", "kit.memberships")
+	if tools, err := kernable.ToolsOf(domains, ""); err != nil || len(tools) != reads {
+		t.Fatal(len(tools), err)
+	}
+	tools, err := kernable.ToolsOf(domains, "", "kit")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +48,6 @@ func TestTheKitOffersNoToolUntilAnAppNamesItsAreaThenExactlyTheFiles(t *testing.
 	for _, tool := range tools {
 		offered = append(offered, tool.Domain+"."+tool.Type)
 	}
-	file := KitTools()
 	for _, d := range file {
 		declared = append(declared, d.Type)
 	}
@@ -54,7 +65,9 @@ func TestTheKitOffersNoToolUntilAnAppNamesItsAreaThenExactlyTheFiles(t *testing.
 	groups, _ := kernable.ToolsOf(domains, "", "kit.groups")
 	var names []string
 	for _, tool := range groups {
-		names = append(names, tool.Name)
+		if tool.Options.Area != "" {
+			names = append(names, tool.Name)
+		}
 	}
 	slices.Sort(names)
 	if !slices.Equal(names, []string{"group_CreateGroup", "group_SetPermissions", "group_UpdateGroup"}) {

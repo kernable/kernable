@@ -62,8 +62,8 @@ from .messages import (  # noqa: E402
 )
 from .processes import Process, Value, value  # noqa: E402
 from .mcp import (  # noqa: E402
-    APPROVAL_TOOL, MCP_VERSIONS, Mcp, McpServer, Tool, approvals_domain, approve, check_schema, decline, mcp_settings, tool_of,
-    tools_of,
+    APPROVAL_TOOL, MCP_VERSIONS, Mcp, McpServer, Tool, approvals_domain, approve, check_schema, decline, events_domain,
+    mcp_settings, tool_of, tools_of,
 )
 
 __all__ = ["PROTOCOL", "waits_for_switch", "Event", "Command", "Query", "StoredEvent", "Aggregate", "AggregateType", "MiddlewareContext", "App", "ApplyContext", "CacheClient", "CancelOutcome", "Check", "ClientClosed", "CommandContext", "CommandMeta",
@@ -73,7 +73,7 @@ __all__ = ["PROTOCOL", "waits_for_switch", "Event", "Command", "Query", "StoredE
            "Process", "QueryContext", "QueryMeta", "QueryOutcome", "RegisteredProcess", "Rejected", "RequestContext", "Requirement", "Store", "StoredEventMeta", "Subscription", "Tls", "Worker",
            "Value", "domain", "reindex_type", "value",
            "APPROVAL_TOOL", "MCP_VERSIONS", "Mcp", "McpServer", "Tool", "approvals_domain", "approve", "check_schema", "decline", "mcp_settings",
-           "tools_of"]
+           "tools_of", "events_domain"]
 
 #: The key of a channel in `Kernable._seen`: the builtin `id`, which a parameter named `id` (a
 #: command ID) would hide inside the method that keeps it.
@@ -820,14 +820,19 @@ class QuerySchema:
         return self
 
 
-def _query_target_of(declared: tuple[str, str] | None, domain: str, data: Any) -> "pb.Target | None":
-    """The wire target of a query: the declared aggregate type, qualified, and the ID from `data`."""
+def _query_target_of(declared: tuple | None, domain: str, data: Any) -> "pb.Target | None":
+    """The wire target of a query: the declared aggregate type, qualified, and the ID from `data`.
+    A third element names the field of `data` that holds the aggregate's type instead."""
     if declared is None:
         return None
-    aggregate_type, field_ = declared
+    aggregate_type, field_ = declared[0], declared[1]
     id = data.get(field_) if isinstance(data, dict) else None
     if not isinstance(id, str) or not id:
         return None  # no ID: no target, so a rule that needs one refuses
+    if len(declared) > 2:
+        aggregate_type = data.get(declared[2])
+        if not isinstance(aggregate_type, str) or not aggregate_type:
+            return None
     return pb.Target(aggregate_type=aggregate_type if "." in aggregate_type else f"{domain}.{aggregate_type}",
                      aggregate_id=id)
 
@@ -2125,7 +2130,23 @@ class Kernable:
         settings = mcp_settings(mcp)
         server = None
         if settings is not None:
-            tools = tools_of(domains, settings.approvals, settings.areas)
+            # The kernel's events and process cases, as tools: checked per person when a middleware
+            # checks every request (the kit's checks `*`); without one, offered only where only the
+            # machine's own users reach the endpoint, unless allowed.
+            def checks(types) -> bool:
+                return any(t in ("*", "kernable.*") or t.startswith("kernable.") for t in types)
+
+            checked = settings.checked if settings.checked is not None else any(
+                checks(m[0].types) for d in domains for l in d.listeners for m in l._middlewares.values())
+            local = settings.transport == "stdio" or settings.host in ("127.0.0.1", "::1", "localhost")
+            if not any(d.name == "kernable" for d in domains):
+                domains.append(events_domain(None if checked or local else "kernable"))
+            if not checked:
+                self._log.print("warn", "mcp", "the event and process tools are offered without a middleware: whoever reaches this "
+                                               "endpoint reads every event of the tenant" if local else
+                                "the event and process tools are off: no middleware checks them, and the endpoint is open to the "
+                                "network (allow=[\"kernable\"] to offer them anyway)")
+            tools = tools_of(domains, settings.approvals, settings.allow)
             if any(t.tool.approval for t in tools) and not any(d.name == settings.approvals for d in domains):
                 domains.append(approvals_domain(settings.approvals))
             self.use(*domains)
@@ -3377,6 +3398,8 @@ class Listener:
         self.live = live
         self._handlers: dict[str, Callable] = {}
         self._raw: set[str] = set()
+        #: Handlers that never get the vault's values (`on(..., vault=False)`).
+        self._sealed: set[str] = set()
         self._domains: dict[str, dict[str, EventSchema]] = {domain.name: domain.events}
         self._queries: dict[str, Callable] = {}
         #: The middleware handlers and their specs, by when they run: "before" and "after".
@@ -3393,12 +3416,14 @@ class Listener:
             self._domains[d.name] = d.events
         return self
 
-    def on(self, event_type: str, fn: Callable | None = None, *, raw: bool = False):
+    def on(self, event_type: str, fn: Callable | None = None, *, raw: bool = False, vault: bool = True):
         """Registers a handler for an event type (`ItemAdded`, or `orders.OrderPlaced` of another
         domain) or a whole domain (`orders.*`); works as a decorator too: `fn(data, evt, ctx)` gets
         the event's payload, a `StoredEventMeta` and a `ListenerContext` (both optional). A `raw`
         handler gets payloads as stored, without upcasting, whatever their schema (for archives
-        and exports). Example: `@carts_readmodel.on("ItemAdded")` over `def _(data, evt):
+        and exports); `*` gets every event the key may read. `vault=False`: never the vault's
+        values, even with `vault_read` (vault fields are `None`, named in `evt.redacted`), for
+        indexes that must not hold personal data. Example: `@carts_readmodel.on("ItemAdded")` over `def _(data, evt):
         rows[evt.aggregate_id] = data["qty"]`. If the handler raises, the listener reconnects and
         the event is delivered again, so handlers must be idempotent. Raises `ValueError` if
         `event_type` is none of these."""
@@ -3414,10 +3439,11 @@ class Listener:
 
             return _register_wrapped(self, self._handlers, qualified, fn, wrap)
         # A bare `*` is not the own domain (that is `<domain>.*`): in middleware it means everything.
-        if not _UNQUALIFIED.match(event_type) and not _LISTENED.match(event_type):
-            raise ValueError(f"listen to a type (Type), a qualified type (domain.Type) or a domain (domain.*), not {event_type!r}")
-        qualified = self._qualify(event_type)
+        if event_type != "*" and not _UNQUALIFIED.match(event_type) and not _LISTENED.match(event_type):
+            raise ValueError(f"listen to a type (Type), a qualified type (domain.Type), a domain (domain.*) or every event (*), not {event_type!r}")
+        qualified = "*" if event_type == "*" else self._qualify(event_type)
         (self._raw.add if raw else self._raw.discard)(qualified)
+        (self._sealed.discard if vault else self._sealed.add)(qualified)
         return _register(self, self._handlers, qualified, fn)
 
     def query(self, query_type: str, fn: Callable | None = None):
@@ -3614,7 +3640,8 @@ class ListenerHandle(_Stream):
         d = self.listener
         instance = d.instance if d.instance is not None else os.environ.get("KERNABLE_INSTANCE", "")
         hello = pb.Hello(name=d.name, key_id=self._key.id, protocol=PROTOCOL, order=d.order,
-                         event_types=list(d._handlers),
+                         # `*`: every event the key may read (an empty list asks for all of them).
+                         event_types=[] if "*" in d._handlers else list(d._handlers),
                          query_types=list(d._queries),
                          middlewares=[spec for spec, _ in d._middlewares.values()], live=d.live,
                          service=self._service, instance=instance,
@@ -3786,10 +3813,10 @@ class ListenerHandle(_Stream):
                 continue  # handled already
             name = f"{e.domain}.{e.event_type}"
             if name not in d._handlers:
-                name = f"{e.domain}.*"
+                name = f"{e.domain}.*" if f"{e.domain}.*" in d._handlers else "*"
             handler = d._handlers.get(name)
             if handler:
-                data, redacted = _unseal(_decode(e.payload), batch.vault)
+                data, redacted = _unseal(_decode(e.payload), [] if name in d._sealed else batch.vault)
                 schema = e.schema
                 if name not in d._raw:
                     try:

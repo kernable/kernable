@@ -55,10 +55,19 @@ export interface McpOptions {
   /** The domain of the approvals (`ToolOptions.approval`), default `mcp`. */
   approvals?: string;
   /**
-   * The areas whose tools are offered too (`ToolOptions.area`), e.g. the kit's: `kit.groups`,
-   * `kit.invitations`, `kit.memberships`, `kit.directory`. Tools without an area are always offered.
+   * Tools that need allowing (`ToolOptions.area`), allowed by their area: the kit's writes that
+   * change who may do what (`kit.groups`, `kit.invitations`, `kit.memberships`; `kit` for all of
+   * them), or `kernable` for the event and process tools without a middleware on an open
+   * endpoint. Every other tool is offered as soon as MCP is on.
    */
-  areas?: string[];
+  allow?: string[];
+  /**
+   * A middleware checks every request per person (the kit's, or your own): the event and
+   * process tools are then offered on any endpoint. Detected when one of the app's listeners
+   * checks `*` or `kernable.*` (the kit does); say `true` when the middleware runs in another
+   * service.
+   */
+  checked?: boolean;
 }
 
 /** `McpOptions` with `KERNABLE_MCP` applied; undefined when off. */
@@ -116,9 +125,10 @@ const REQUEST_ID = "request_id";
 export const APPROVAL_TOOL = "mcp_approval";
 
 /** The tools the domains declare, checked: unique names, a known aggregate for each command. */
-export function toolsOf(domains: Domain[], approvals = "mcp", areas: string[] = []): McpTool[] {
+export function toolsOf(domains: Domain[], approvals = "mcp", allow: string[] = []): McpTool[] {
   const tools: McpTool[] = [];
-  const offered = (def: ToolOptions | undefined): def is ToolOptions => !!def && (!def.area || areas.includes(def.area));
+  const covers = (name: string, area: string) => area === name || area.startsWith(`${name}.`);
+  const offered = (def: ToolOptions | undefined): def is ToolOptions => !!def && (!def.area || allow.some((a) => covers(a, def.area!)));
   for (const d of domains) {
     if (d.name === approvals) continue;
     for (const [type, schema] of d.commands) {
@@ -691,4 +701,188 @@ export function approve(kernable: Kernable, id: string, options: { note?: string
 /** A person declines a held tool call: it never runs. See `approve`. */
 export function decline(kernable: Kernable, id: string, options: { note?: string; context?: RequestContext; domain?: string; tenant?: string } = {}): Promise<Outcome> {
   return kernable.submit({ domain: options.domain ?? "mcp", aggregateType: "approval", aggregateId: id, type: "Decline", data: { note: options.note }, ...(options.context ? { context: options.context } : {}), ...(options.tenant ? { tenant: options.tenant } : {}) });
+}
+
+// --- The kernel's events and process cases ---------------------------------------------------
+
+/** An event as the `kernable` read model answers it: its vault fields `null`, named in `redacted`. */
+export interface EventRow {
+  position: number;
+  type: string;
+  aggregateType: string;
+  aggregateId: string;
+  data: unknown;
+  redacted?: string[];
+  at: string;
+  /** Who sent the command that caused it (`senderIdentity`), if anyone. */
+  by: string | null;
+}
+
+/** A process case as `GetCase` and `ListCases` answer it, from its events. */
+export interface CaseRow {
+  process: string;
+  caseId: string;
+  key: string;
+  state: "running" | "incident" | "ended" | "cancelled";
+  step: string | null;
+  waitingUntil: string | null;
+  incident: { code: string; message: string } | null;
+  end: string | null;
+  startedAt: string;
+  endedAt: string | null;
+  steps: { step: string; outcome: string; next: string | null; at: string }[];
+}
+
+const MAX_ROWS = 200;
+const limitOf = (n: unknown) => (Number.isInteger(n) && (n as number) > 0 ? Math.min(n as number, MAX_ROWS) : 50);
+const timeOf = (t: unknown) => (typeof t === "number" ? t : typeof t === "string" && t ? Date.parse(t) : undefined);
+
+/**
+ * The `kernable` read model: every event the app's key may read, in memory, with the vault's
+ * values left out (`null`, named in `redacted`), answering `GetEvents` (one aggregate's history),
+ * `FindEvents` (the tenant's events by type and time), `GetCase` and `ListCases` (process cases,
+ * from their events). Each query is a query like any other: the kernel puts it through the
+ * middleware, which decides per person (the kit: tenant, identity, permission; `GetEvents`
+ * carries the aggregate as its target, so relations apply). Its tools come with MCP
+ * (`AppOptions.mcp`); without a middleware they are offered only over stdio or on a loopback
+ * address unless allowed (`allow: ["kernable"]`). It rebuilds from the first event on every
+ * start.
+ */
+export function eventsDomain(area?: string): Domain {
+  const d = domain("kernable");
+  const events = new Map<number, EventRow & { tenant: string; domain: string }>();
+  const byAggregate = new Map<string, number[]>();
+  const byTenant = new Map<string, number[]>();
+  const cases = new Map<string, Set<string>>(); // tenant|process -> case IDs
+  const push = <K>(m: Map<K, number[]>, k: K, p: number) => (m.get(k) ?? m.set(k, []).get(k)!).push(p);
+  const strip = ({ tenant: _t, domain: _d, ...row }: EventRow & { tenant: string; domain: string }): EventRow => row;
+  const view = d.readModel("kernable-events");
+  view.on(
+    "*",
+    (data: unknown, evt, ctx) => {
+      const type = `${evt.domain}.${evt.type}`;
+      const aggregateType = `${evt.domain}.${evt.aggregateType}`;
+      events.set(evt.position, {
+        position: evt.position, type, aggregateType, aggregateId: evt.aggregateId, data,
+        ...(evt.redacted.length ? { redacted: evt.redacted } : {}),
+        at: evt.createdAt.toISOString(), by: ctx.request.senderIdentity || null, tenant: evt.tenant, domain: evt.domain,
+      });
+      push(byAggregate, `${evt.tenant}|${aggregateType}|${evt.aggregateId}`, evt.position);
+      push(byTenant, evt.tenant, evt.position);
+      if (evt.domain === "process") {
+        const key = `${evt.tenant}|${evt.aggregateType}`;
+        (cases.get(key) ?? cases.set(key, new Set()).get(key)!).add(evt.aggregateId);
+      }
+    },
+    { raw: true, vault: false },
+  );
+  view.query("GetEvents", (q: { aggregateType: string; aggregateId: string; after?: number; limit?: number }, qry) => {
+    const after = q.after ?? 0;
+    const all = (byAggregate.get(`${qry.tenant}|${q.aggregateType}|${q.aggregateId}`) ?? []).filter((p) => p > after);
+    const page = all.slice(0, limitOf(q.limit)).map((p) => strip(events.get(p)!));
+    return { events: page, ...(all.length > page.length ? { next: page.at(-1)!.position } : {}) };
+  });
+  view.query("FindEvents", (q: { type?: string; aggregateType?: string; since?: string | number; until?: string | number; before?: number; limit?: number }, qry) => {
+    const since = timeOf(q.since);
+    const until = timeOf(q.until);
+    const limit = limitOf(q.limit);
+    const found: EventRow[] = [];
+    const positions = byTenant.get(qry.tenant) ?? [];
+    let next: number | undefined;
+    for (let i = positions.length - 1; i >= 0; i--) {
+      const row = events.get(positions[i])!;
+      if (q.before !== undefined && row.position >= q.before) continue;
+      if (q.type && !(q.type === row.type || (q.type.endsWith(".*") && row.type.startsWith(q.type.slice(0, -1))))) continue;
+      if (q.aggregateType && q.aggregateType !== row.aggregateType) continue;
+      const at = Date.parse(row.at);
+      if (since !== undefined && at < since) continue;
+      if (until !== undefined && at > until) continue;
+      if (found.length === limit) {
+        next = found.at(-1)!.position;
+        break;
+      }
+      found.push(strip(row));
+    }
+    return { events: found, ...(next !== undefined ? { next } : {}) };
+  });
+  const caseOf = (tenant: string, process: string, caseId: string): CaseRow | null => {
+    const positions = byAggregate.get(`${tenant}|process.${process}|${caseId}`);
+    if (!positions?.length) return null;
+    const c: CaseRow = {
+      process, caseId, key: "", state: "running", step: null, waitingUntil: null, incident: null, end: null,
+      startedAt: events.get(positions[0])!.at, endedAt: null, steps: [],
+    };
+    for (const p of positions) {
+      const e = events.get(p)!;
+      const data = (e.data ?? {}) as Record<string, unknown>;
+      switch (e.type) {
+        case "process.ProcessStarted": c.key = String(data.key ?? ""); break;
+        case "process.StepReached": Object.assign(c, { step: data.step ?? null, waitingUntil: null }); break;
+        case "process.TimerSet": c.waitingUntil = typeof data.at === "number" ? new Date(data.at).toISOString() : null; break;
+        case "process.StepCompleted":
+          c.steps.push({ step: String(data.step), outcome: String(data.outcome ?? ""), next: (data.next as string) ?? null, at: e.at });
+          break;
+        case "process.IncidentRaised":
+          Object.assign(c, { state: "incident", incident: { code: String(data.code ?? ""), message: String(data.message ?? "") } });
+          break;
+        case "process.IncidentResolved": Object.assign(c, { state: "running", incident: null }); break;
+        case "process.CaseCancelled": Object.assign(c, { state: "cancelled", end: data.end ?? null }); break;
+        case "process.ProcessEnded":
+          Object.assign(c, { state: c.state === "cancelled" ? "cancelled" : "ended", end: data.end ?? c.end, endedAt: e.at, step: null, waitingUntil: null });
+          break;
+      }
+    }
+    return c;
+  };
+  view.query("GetCase", (q: { process: string; caseId: string }, qry) => {
+    const c = caseOf(qry.tenant, q.process, q.caseId);
+    if (!c) throw new Rejected(`No case ${q.caseId} of ${q.process}`, "not_found");
+    return c;
+  });
+  view.query("ListCases", (q: { process: string; key?: string; state?: string; limit?: number }, qry) => {
+    const ids = [...(cases.get(`${qry.tenant}|${q.process}`) ?? [])].reverse();
+    const found: CaseRow[] = [];
+    for (const id of ids) {
+      const c = caseOf(qry.tenant, q.process, id)!;
+      if ((q.key && c.key !== q.key) || (q.state && c.state !== q.state)) continue;
+      found.push({ ...c, steps: [] });
+      if (found.length === limitOf(q.limit)) break;
+    }
+    return { cases: found };
+  });
+
+  const qualifiedType = { type: "string", description: "Qualified: domain.type, e.g. shop.order" };
+  const limit = { type: "integer", minimum: 1, maximum: MAX_ROWS, description: `At most this many (default 50, at most ${MAX_ROWS})` };
+  const process = { type: "string", description: "The process, qualified: shop.fulfilment" };
+  d.query("GetEvents").tool({
+    area,
+    description: "The history of one aggregate (an order, a customer, ...): its events in order, when, and who sent the command behind each. Personal data is left out. Page on with after: next.",
+    input: { type: "object", properties: { aggregateType: qualifiedType, aggregateId: { type: "string" }, after: { type: "integer", minimum: 0 }, limit }, required: ["aggregateType", "aggregateId"], additionalProperties: false },
+  });
+  d.query("GetEvents").targetOf = { aggregateType: "", field: "aggregateId", typeField: "aggregateType" };
+  d.query("FindEvents").tool({
+    area,
+    description: "Searches the tenant's events, newest first: by type (shop.OrderPlaced, or shop.* for a domain), by aggregate type, by time (ISO dates). Personal data is left out. Page on with before: next.",
+    input: {
+      type: "object",
+      properties: { type: { type: "string" }, aggregateType: qualifiedType, since: { type: "string" }, until: { type: "string" }, before: { type: "integer", minimum: 0 }, limit },
+      additionalProperties: false,
+    },
+  });
+  d.query("GetCase").tool({
+    area,
+    description: "Where one business process case stands: its step, what it waits for (until when), an incident, the steps so far, and how it ended.",
+    input: { type: "object", properties: { process, caseId: { type: "string", description: "The case's ID: o1#1" } }, required: ["process", "caseId"], additionalProperties: false },
+  });
+  d.query("ListCases").tool({
+    area,
+    description: "A business process's cases, newest first: by key (what a case is about, e.g. an order's ID) or state (running, incident, ended, cancelled).",
+    input: {
+      type: "object",
+      properties: { process, key: { type: "string" }, state: { enum: ["running", "incident", "ended", "cancelled"] }, limit },
+      required: ["process"],
+      additionalProperties: false,
+    },
+  });
+  return d;
 }

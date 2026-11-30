@@ -4,13 +4,6 @@
 use kernable::tools_of;
 use kit::{kit_domains, mcp::kit_tools};
 
-const AREAS: [&str; 4] = [
-    "kit.directory",
-    "kit.groups",
-    "kit.invitations",
-    "kit.memberships",
-];
-
 #[test]
 fn the_kits_copy_of_mcp_tools_json_is_the_shared_fixture() {
     let root = env!("CARGO_MANIFEST_DIR");
@@ -19,17 +12,23 @@ fn the_kits_copy_of_mcp_tools_json_is_the_shared_fixture() {
 }
 
 #[test]
-fn the_kit_offers_no_tool_until_an_app_names_its_area_then_exactly_the_files() {
+fn the_kit_offers_its_reads_with_mcp_on_its_writes_once_allowed_exactly_the_files() {
     let domains = kit_domains();
-    assert!(tools_of(&domains, "mcp", &[]).unwrap().is_empty());
-    let areas: Vec<String> = AREAS.iter().map(|a| (*a).to_owned()).collect();
-    let tools = tools_of(&domains, "mcp", &areas).unwrap();
+    let file = kit_tools();
+    let reads = file.iter().filter(|t| t.get("area").is_none()).count();
+    assert_eq!(tools_of(&domains, "mcp", &[]).unwrap().len(), reads);
+    assert!(
+        file.iter()
+            .filter(|t| t["kind"] == "command")
+            .all(|t| t.get("area").is_some()),
+        "every write needs allowing"
+    );
+    let tools = tools_of(&domains, "mcp", &["kit".to_owned()]).unwrap();
     let mut offered: Vec<String> = tools
         .iter()
         .map(|t| format!("{}.{}", t.domain, t.tool_type))
         .collect();
     offered.sort();
-    let file = kit_tools();
     let mut declared: Vec<String> = file
         .iter()
         .map(|t| t["type"].as_str().unwrap().to_owned())
@@ -47,6 +46,7 @@ fn the_kit_offers_no_tool_until_an_app_names_its_area_then_exactly_the_files() {
     let mut groups: Vec<String> = tools_of(&domains, "mcp", &["kit.groups".to_owned()])
         .unwrap()
         .into_iter()
+        .filter(|t| t.annotations["readOnlyHint"] == false)
         .map(|t| t.name)
         .collect();
     groups.sort();

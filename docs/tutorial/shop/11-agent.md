@@ -21,7 +21,10 @@ name; it runs no aggregate itself, so each tool names the aggregate the worker r
 <<< @/examples/shop/go/agent/main.go#tools [agent/main.go]
 :::
 
-Only these four are offered: the model never sees `Register`, `Erase` or the passwords. Every
+Only these four are offered from the shop: the model never sees `Register`, `Erase` or the
+passwords. The SDK adds the kernel's event and process tools (`kernable_GetEvents`, ...): the shop's
+guard does not check them, so the agent process offers them only on `127.0.0.1` and says so when
+it starts (see [AI agents over MCP](../../how-to/mcp#the-kernel-s-events-and-process-cases)). Every
 call is checked against its input schema before it is sent, and every command tool gets a
 `request_id`: a model that retries after a timeout sends the same one, and the order changes once.
 

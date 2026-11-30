@@ -63,8 +63,9 @@ class Tool:
     aggregate's ID, or a function of the input; default the input's `id`, else a new aggregate
     named after the command's ID. `approval(input)`: return a reason (or `True`) to hold the call
     for a person (see `approve`); it decides before the command runs, so hold only what a person
-    may allow. `destructive`: a hint for clients. `area`: the tool is offered only when the app
-    names this area in `Mcp.areas` (the kit's tools have one each: `kit.groups`, ...)."""
+    may allow. `destructive`: a hint for clients. `area`: the tool needs allowing, offered only
+    when the app allows its area (`Mcp.allow`): for tools that change who may do what (the kit's
+    `kit.groups`, `kit.invitations`, `kit.memberships`) or that no middleware would check."""
 
     description: str
     title: str | None = None
@@ -105,9 +106,15 @@ class Mcp:
     authenticate: Callable[[Any], "RequestContext | None"] | None = None
     origins: list[str] = field(default_factory=list)
     approvals: str = "mcp"
-    #: The areas whose tools are offered too (`Tool.area`), e.g. the kit's: `kit.groups`,
-    #: `kit.invitations`, `kit.memberships`, `kit.directory`. Tools without an area always are.
-    areas: list[str] = field(default_factory=list)
+    #: Tools that need allowing (`Tool.area`), allowed by their area: the kit's writes that change
+    #: who may do what (`kit.groups`, `kit.invitations`, `kit.memberships`; `kit` for all), or
+    #: `kernable` for the event and process tools without a middleware on an open endpoint.
+    #: Every other tool is offered as soon as MCP is on.
+    allow: list[str] = field(default_factory=list)
+    #: A middleware checks every request per person (the kit's, or your own): the event and
+    #: process tools are then offered on any endpoint. Detected when one of the app's listeners
+    #: checks `*` or `kernable.*` (the kit does); say `True` when it runs in another service.
+    checked: bool | None = None
 
 
 def mcp_settings(options: Mcp | None, env: str | None = None) -> Mcp | None:
@@ -169,7 +176,11 @@ class McpTool:
     cls: Any = None
 
 
-def tools_of(domains: list["Domain"], approvals: str = "mcp", areas: list[str] | None = None) -> list[McpTool]:
+def _covers(name: str, area: str) -> bool:
+    return area == name or area.startswith(f"{name}.")
+
+
+def tools_of(domains: list["Domain"], approvals: str = "mcp", allow: list[str] | None = None) -> list[McpTool]:
     """The tools the domains declare, checked: unique names, a known aggregate for each command.
     Raises `ValueError` naming what is wrong."""
     tools: list[McpTool] = []
@@ -178,7 +189,7 @@ def tools_of(domains: list["Domain"], approvals: str = "mcp", areas: list[str] |
             continue
         for type, spec in d.commands.items():
             t = spec.tool_of
-            if t is None or (t.area and t.area not in (areas or [])):
+            if t is None or (t.area and not any(_covers(a, t.area) for a in allow or [])):
                 continue
             aggregate_type = t.aggregate
             if not aggregate_type:
@@ -197,7 +208,7 @@ def tools_of(domains: list["Domain"], approvals: str = "mcp", areas: list[str] |
                 cls=getattr(spec, "cls", None)))
         for type, spec in d.queries.items():
             t = spec.tool_of
-            if t is None or (t.area and t.area not in (areas or [])):
+            if t is None or (t.area and not any(_covers(a, t.area) for a in allow or [])):
                 continue
             tools.append(McpTool(
                 **_described(d.name, type, t), input_schema=_input_of(t.input, "none"), output_schema=t.output,
@@ -784,3 +795,172 @@ def decline(k: "Kernable", id: str, *, note: str | None = None, context: "Reques
             tenant: str | None = None) -> "Outcome":
     """A person declines a held tool call: it never runs. See `approve`."""
     return k.submit(domain, "approval", id, "Decline", {"note": note}, context=context, tenant=tenant)
+
+
+# --- The kernel's events and process cases ------------------------------------------------------
+
+_MAX_ROWS = 200
+
+
+def _limit(n: Any) -> int:
+    return min(n, _MAX_ROWS) if isinstance(n, int) and not isinstance(n, bool) and n > 0 else 50
+
+
+def _time_of(t: Any) -> float | None:
+    if isinstance(t, (int, float)) and not isinstance(t, bool):
+        return float(t)
+    if isinstance(t, str) and t:
+        return datetime.fromisoformat(t.replace("Z", "+00:00")).timestamp() * 1000
+    return None
+
+
+def _iso(d: datetime) -> str:
+    return d.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def events_domain(area: str | None = None) -> "Domain":
+    """The `kernable` read model: every event the app's key may read, in memory, with the vault's
+    values left out (`None`, named in `redacted`), answering `GetEvents` (one aggregate's
+    history), `FindEvents` (the tenant's events by type and time), `GetCase` and `ListCases`
+    (process cases, from their events). Each query is a query like any other: the kernel puts it
+    through the middleware, which decides per person (the kit: tenant, identity, permission;
+    `GetEvents` carries the aggregate as its target, so relations apply). Its tools come with MCP;
+    without a middleware they are offered only over stdio or on a loopback address unless allowed
+    (`allow=["kernable"]`). It rebuilds from the first event on every start."""
+    from . import Rejected, domain
+
+    d = domain("kernable")
+    events: dict[int, dict] = {}
+    by_aggregate: dict[str, list[int]] = {}
+    by_tenant: dict[str, list[int]] = {}
+    cases: dict[str, list[str]] = {}
+    view = d.read_model("kernable-events")
+
+    def strip(row: dict) -> dict:
+        return {k: v for k, v in row.items() if k not in ("tenant", "domain")}
+
+    @view.on("*", raw=True, vault=False)
+    def _(data, evt, ctx):
+        aggregate_type = f"{evt.domain}.{evt.aggregate_type}"
+        row = {"position": evt.position, "type": f"{evt.domain}.{evt.type}", "aggregateType": aggregate_type,
+               "aggregateId": evt.aggregate_id, "data": data}
+        if evt.redacted:
+            row["redacted"] = list(evt.redacted)
+        row.update(at=_iso(evt.created_at), by=ctx.request.sender_identity or None, tenant=evt.tenant, domain=evt.domain)
+        events[evt.position] = row
+        by_aggregate.setdefault(f"{evt.tenant}|{aggregate_type}|{evt.aggregate_id}", []).append(evt.position)
+        by_tenant.setdefault(evt.tenant, []).append(evt.position)
+        if evt.domain == "process":
+            ids = cases.setdefault(f"{evt.tenant}|{evt.aggregate_type}", [])
+            if evt.aggregate_id not in ids:
+                ids.append(evt.aggregate_id)
+
+    @view.query("GetEvents")
+    def _(q, qry):
+        after = q.get("after") or 0
+        positions = [p for p in by_aggregate.get(f"{qry.tenant}|{q.get('aggregateType')}|{q.get('aggregateId')}", []) if p > after]
+        page = [strip(events[p]) for p in positions[:_limit(q.get("limit"))]]
+        return {"events": page, **({"next": page[-1]["position"]} if len(positions) > len(page) else {})}
+
+    @view.query("FindEvents")
+    def _(q, qry):
+        since, until, limit, before = _time_of(q.get("since")), _time_of(q.get("until")), _limit(q.get("limit")), q.get("before")
+        kind, aggregate_type = q.get("type"), q.get("aggregateType")
+        found, next_ = [], None
+        for p in reversed(by_tenant.get(qry.tenant, [])):
+            row = events[p]
+            if before is not None and p >= before:
+                continue
+            if kind and not (kind == row["type"] or (kind.endswith(".*") and row["type"].startswith(kind[:-1]))):
+                continue
+            if aggregate_type and aggregate_type != row["aggregateType"]:
+                continue
+            at = _time_of(row["at"])
+            if (since is not None and at < since) or (until is not None and at > until):
+                continue
+            if len(found) == limit:
+                next_ = found[-1]["position"]
+                break
+            found.append(strip(row))
+        return {"events": found, **({"next": next_} if next_ is not None else {})}
+
+    def case_of(tenant: str, process: str, case_id: str) -> dict | None:
+        positions = by_aggregate.get(f"{tenant}|process.{process}|{case_id}")
+        if not positions:
+            return None
+        c = {"process": process, "caseId": case_id, "key": "", "state": "running", "step": None, "waitingUntil": None,
+             "incident": None, "end": None, "startedAt": events[positions[0]]["at"], "endedAt": None, "steps": []}
+        for p in positions:
+            e = events[p]
+            data = e["data"] if isinstance(e["data"], dict) else {}
+            t = e["type"]
+            if t == "process.ProcessStarted":
+                c["key"] = str(data.get("key") or "")
+            elif t == "process.StepReached":
+                c.update(step=data.get("step"), waitingUntil=None)
+            elif t == "process.TimerSet":
+                at = data.get("at")
+                c["waitingUntil"] = _iso(datetime.fromtimestamp(at / 1000, timezone.utc)) if isinstance(at, (int, float)) else None
+            elif t == "process.StepCompleted":
+                c["steps"].append({"step": str(data.get("step")), "outcome": str(data.get("outcome") or ""), "next": data.get("next"), "at": e["at"]})
+            elif t == "process.IncidentRaised":
+                c.update(state="incident", incident={"code": str(data.get("code") or ""), "message": str(data.get("message") or "")})
+            elif t == "process.IncidentResolved":
+                c.update(state="running", incident=None)
+            elif t == "process.CaseCancelled":
+                c.update(state="cancelled", end=data.get("end"))
+            elif t == "process.ProcessEnded":
+                c.update(state="cancelled" if c["state"] == "cancelled" else "ended", end=data.get("end") or c["end"],
+                         endedAt=e["at"], step=None, waitingUntil=None)
+        return c
+
+    @view.query("GetCase")
+    def _(q, qry):
+        c = case_of(qry.tenant, q.get("process", ""), q.get("caseId", ""))
+        if c is None:
+            raise Rejected(f"No case {q.get('caseId')} of {q.get('process')}", "not_found")
+        return c
+
+    @view.query("ListCases")
+    def _(q, qry):
+        found = []
+        for case_id in reversed(cases.get(f"{qry.tenant}|{q.get('process')}", [])):
+            c = case_of(qry.tenant, q["process"], case_id)
+            if (q.get("key") and c["key"] != q["key"]) or (q.get("state") and c["state"] != q["state"]):
+                continue
+            found.append({**c, "steps": []})
+            if len(found) == _limit(q.get("limit")):
+                break
+        return {"cases": found}
+
+    qualified = {"type": "string", "description": "Qualified: domain.type, e.g. shop.order"}
+    limit = {"type": "integer", "minimum": 1, "maximum": _MAX_ROWS, "description": f"At most this many (default 50, at most {_MAX_ROWS})"}
+    process = {"type": "string", "description": "The process, qualified: shop.fulfilment"}
+    d.query("GetEvents").tool(
+        "The history of one aggregate (an order, a customer, ...): its events in order, when, and who sent the command behind each. "
+        "Personal data is left out. Page on with after: next.",
+        area=area,
+        input={"type": "object", "properties": {"aggregateType": qualified, "aggregateId": {"type": "string"},
+                                                "after": {"type": "integer", "minimum": 0}, "limit": limit},
+               "required": ["aggregateType", "aggregateId"], "additionalProperties": False})
+    d.query("GetEvents").target_of = ("", "aggregateId", "aggregateType")
+    d.query("FindEvents").tool(
+        "Searches the tenant's events, newest first: by type (shop.OrderPlaced, or shop.* for a domain), by aggregate type, "
+        "by time (ISO dates). Personal data is left out. Page on with before: next.",
+        area=area,
+        input={"type": "object", "properties": {"type": {"type": "string"}, "aggregateType": qualified, "since": {"type": "string"},
+                                                "until": {"type": "string"}, "before": {"type": "integer", "minimum": 0}, "limit": limit},
+               "additionalProperties": False})
+    d.query("GetCase").tool(
+        "Where one business process case stands: its step, what it waits for (until when), an incident, the steps so far, and how it ended.",
+        area=area,
+        input={"type": "object", "properties": {"process": process, "caseId": {"type": "string", "description": "The case's ID: o1#1"}},
+               "required": ["process", "caseId"], "additionalProperties": False})
+    d.query("ListCases").tool(
+        "A business process's cases, newest first: by key (what a case is about, e.g. an order's ID) or state "
+        "(running, incident, ended, cancelled).",
+        area=area,
+        input={"type": "object", "properties": {"process": process, "key": {"type": "string"},
+                                                "state": {"enum": ["running", "incident", "ended", "cancelled"]}, "limit": limit},
+               "required": ["process"], "additionalProperties": False})
+    return d

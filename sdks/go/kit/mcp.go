@@ -1,9 +1,9 @@
 package kit
 
 // The kit's MCP tools (mcp_tools.json, a copy of kits/fixtures/mcp-tools.json): what an AI agent
-// may call for a person, each in an area that is off until the app names it
-// (MCPOptions{Areas: []string{"kit.groups"}}). Sign-in, passwords, keys and the like are never
-// tools.
+// may call for a person: the reads as soon as the app switches MCP on, the writes that change who
+// may do what once allowed (MCPOptions{Allow: []string{"kit.groups"}}). Sign-in, passwords, keys
+// and the like are never tools.
 
 import (
 	_ "embed"
@@ -39,7 +39,7 @@ func KitTools() []KitTool {
 	return file.Tools
 }
 
-// DeclareKitTools declares the kit's tools on its domains (each off until an app names its area).
+// DeclareKitTools declares the kit's tools on its domains (the writes only offered once allowed).
 func DeclareKitTools(domains []*kernable.Domain) {
 	for _, t := range KitTools() {
 		name, typ, _ := strings.Cut(t.Type, ".")

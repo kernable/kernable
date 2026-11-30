@@ -533,7 +533,8 @@ impl QuerySchema {
 /// The aggregate a query is about, as its type declares it: [`QuerySchema::target`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QueryTarget {
-    /// `order` (of the query's domain) or qualified: `shop.order`.
+    /// `order` (of the query's domain) or qualified: `shop.order`; `@<field>` for a query about
+    /// aggregates of any type, whose data's field holds the type, qualified.
     pub aggregate_type: String,
     /// The field of the query's data that holds the aggregate's ID, as on the wire: `orderId`.
     pub field: String,
@@ -547,7 +548,13 @@ impl QueryTarget {
             .get(&self.field)?
             .as_str()
             .filter(|id| !id.is_empty())?;
-        let aggregate_type = if self.aggregate_type.contains('.') {
+        let aggregate_type = if let Some(field) = self.aggregate_type.strip_prefix('@') {
+            // A query about aggregates of any type: the data's field holds it, qualified.
+            data.get(field)?
+                .as_str()
+                .filter(|t| !t.is_empty())?
+                .to_owned()
+        } else if self.aggregate_type.contains('.') {
             self.aggregate_type.clone()
         } else {
             format!("{domain}.{}", self.aggregate_type)

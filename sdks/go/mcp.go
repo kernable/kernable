@@ -87,9 +87,9 @@ type ToolOptions struct {
 	Approval func(input map[string]any) string
 	// Commands: the tool may destroy or overwrite something (a hint for clients).
 	Destructive bool
-	// An area the tool belongs to: it is offered only when the app names the area in
-	// MCPOptions.Areas. The kit's tools have one each (kit.groups, ...), so they stay off until an
-	// app asks for them.
+	// The tool needs allowing: offered only when the app allows its area (MCPOptions.Allow). For
+	// tools that change who may do what (the kit's kit.groups, kit.invitations, kit.memberships)
+	// or that no middleware would check. Without an area a tool is offered as soon as MCP is on.
 	Area string
 }
 
@@ -138,9 +138,15 @@ type MCPOptions struct {
 	Origins []string
 	// The domain of the approvals (ToolOptions.Approval), default mcp.
 	Approvals string
-	// The areas whose tools are offered too (ToolOptions.Area), e.g. the kit's: kit.groups,
-	// kit.invitations, kit.memberships, kit.directory. Tools without an area always are.
-	Areas []string
+	// Tools that need allowing (ToolOptions.Area), allowed by their area: the kit's writes that
+	// change who may do what (kit.groups, kit.invitations, kit.memberships; kit for all), or
+	// kernable for the event and process tools without a middleware on an open endpoint. Every
+	// other tool is offered as soon as MCP is on.
+	Allow []string
+	// A middleware checks every request per person (the kit's, or your own): the event and
+	// process tools are then offered on any endpoint. Detected when one of the app's listeners
+	// checks * or kernable.* (the kit does); set it when the middleware runs in another service.
+	Checked *bool
 }
 
 // MCPSettings applies env (KERNABLE_MCP) over the app's options and the defaults: the settings,
@@ -222,7 +228,10 @@ type MCPTool struct {
 // ToolsOf is the tools the domains declare, checked: unique names, a known aggregate for each
 // command. The approvals' domain (default mcp) is left out; it adds the mcp_approval tool when
 // a tool asks for approval.
-func ToolsOf(domains []*Domain, approvals string, areas ...string) ([]MCPTool, error) {
+func ToolsOf(domains []*Domain, approvals string, allow ...string) ([]MCPTool, error) {
+	offered := func(o *ToolOptions) bool {
+		return o.Area == "" || slices.ContainsFunc(allow, func(a string) bool { return o.Area == a || strings.HasPrefix(o.Area, a+".") })
+	}
 	if approvals == "" {
 		approvals = "mcp"
 	}
@@ -234,7 +243,7 @@ func ToolsOf(domains []*Domain, approvals string, areas ...string) ([]MCPTool, e
 		}
 		for _, typ := range d.commandOrder {
 			o := d.commands[typ].tool
-			if o == nil || (o.Area != "" && !slices.Contains(areas, o.Area)) {
+			if o == nil || !offered(o) {
 				continue
 			}
 			aggregate := o.Aggregate
@@ -275,7 +284,7 @@ func ToolsOf(domains []*Domain, approvals string, areas ...string) ([]MCPTool, e
 		}
 		for _, typ := range d.queryOrder {
 			o := d.queries[typ].tool
-			if o == nil || (o.Area != "" && !slices.Contains(areas, o.Area)) {
+			if o == nil || !offered(o) {
 				continue
 			}
 			t, err := described(d.Name, typ, *o)
@@ -1251,4 +1260,274 @@ func decideApproval(ctx context.Context, c *Client, id, typ string, o ApprovalOp
 	}
 	return c.Submit(ctx, Command{Domain: domain, AggregateType: "approval", AggregateID: id, Type: typ, Tenant: o.Tenant,
 		Data: map[string]any{"note": nonEmpty(o.Note)}, Context: o.Context})
+}
+
+// --- The kernel's events and process cases ----------------------------------------------------
+
+// EventRow is an event as the kernable read model answers it: its vault fields null, named in
+// Redacted.
+type EventRow struct {
+	Position      uint64          `json:"position"`
+	Type          string          `json:"type"`
+	AggregateType string          `json:"aggregateType"`
+	AggregateID   string          `json:"aggregateId"`
+	Data          json.RawMessage `json:"data"`
+	Redacted      []string        `json:"redacted,omitempty"`
+	At            string          `json:"at"`
+	// Who sent the command that caused it (SenderIdentity), if anyone.
+	By     *string `json:"by"`
+	tenant string
+}
+
+// CaseRow is a process case as GetCase and ListCases answer it, from its events.
+type CaseRow struct {
+	Process      string     `json:"process"`
+	CaseID       string     `json:"caseId"`
+	Key          string     `json:"key"`
+	State        string     `json:"state"` // running, incident, ended, cancelled
+	Step         *string    `json:"step"`
+	WaitingUntil *string    `json:"waitingUntil"`
+	Incident     *Incident  `json:"incident"`
+	End          *string    `json:"end"`
+	StartedAt    string     `json:"startedAt"`
+	EndedAt      *string    `json:"endedAt"`
+	Steps        []CaseStep `json:"steps"`
+}
+
+// Incident is why a case stopped.
+type Incident struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// CaseStep is a step a case completed.
+type CaseStep struct {
+	Step    string  `json:"step"`
+	Outcome string  `json:"outcome"`
+	Next    *string `json:"next"`
+	At      string  `json:"at"`
+}
+
+const maxRows = 200
+
+func limitOf(n int) int {
+	if n <= 0 {
+		return 50
+	}
+	return min(n, maxRows)
+}
+
+func isoTime(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000Z") }
+
+func timeArg(s string) (time.Time, bool) {
+	if s == "" {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		t, err = time.Parse("2006-01-02", s)
+	}
+	return t, err == nil
+}
+
+// EventsDomain is the kernable read model: every event the app's key may read, in memory, with
+// the vault's values left out (null, named in Redacted), answering GetEvents (one aggregate's
+// history), FindEvents (the tenant's events by type and time), GetCase and ListCases (process
+// cases, from their events). Each query is a query like any other: the kernel puts it through the
+// middleware, which decides per person (the kit: tenant, identity, permission; GetEvents carries
+// the aggregate as its target, so relations apply). Its tools come with MCP; without a middleware
+// they are offered only over stdio or on a loopback address unless allowed (Allow: kernable). It
+// rebuilds from the first event on every start. area: the tools' area ("" for none).
+func EventsDomain(area string) *Domain {
+	d := NewDomain("kernable")
+	var mu sync.Mutex
+	events := map[uint64]*EventRow{}
+	byAggregate := map[string][]uint64{}
+	byTenant := map[string][]uint64{}
+	cases := map[string][]string{}
+	view := d.ReadModel("kernable-events")
+	On(view, "*", func(ctx *ListenerContext, data json.RawMessage) error {
+		e := ctx.Event
+		mu.Lock()
+		defer mu.Unlock()
+		aggregateType := e.Domain + "." + e.AggregateType
+		row := &EventRow{Position: e.Position, Type: e.Domain + "." + e.Type, AggregateType: aggregateType, AggregateID: e.AggregateID,
+			Data: data, Redacted: e.Redacted, At: isoTime(e.CreatedAt), By: nonEmpty(e.Request.SenderIdentity), tenant: e.Tenant}
+		events[e.Position] = row
+		key := e.Tenant + "|" + aggregateType + "|" + e.AggregateID
+		byAggregate[key] = append(byAggregate[key], e.Position)
+		byTenant[e.Tenant] = append(byTenant[e.Tenant], e.Position)
+		if e.Domain == "process" {
+			k := e.Tenant + "|" + e.AggregateType
+			if !slices.Contains(cases[k], e.AggregateID) {
+				cases[k] = append(cases[k], e.AggregateID)
+			}
+		}
+		return nil
+	}, Raw(), Sealed())
+	Answer(view, "GetEvents", func(qry *QueryContext, q struct {
+		AggregateType string `json:"aggregateType"`
+		AggregateID   string `json:"aggregateId"`
+		After         uint64 `json:"after"`
+		Limit         int    `json:"limit"`
+	}) (map[string]any, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		var positions []uint64
+		for _, p := range byAggregate[qry.Tenant+"|"+q.AggregateType+"|"+q.AggregateID] {
+			if p > q.After {
+				positions = append(positions, p)
+			}
+		}
+		page := []*EventRow{}
+		for _, p := range positions[:min(len(positions), limitOf(q.Limit))] {
+			page = append(page, events[p])
+		}
+		out := map[string]any{"events": page}
+		if len(positions) > len(page) {
+			out["next"] = page[len(page)-1].Position
+		}
+		return out, nil
+	})
+	Answer(view, "FindEvents", func(qry *QueryContext, q struct {
+		Type          string  `json:"type"`
+		AggregateType string  `json:"aggregateType"`
+		Since         string  `json:"since"`
+		Until         string  `json:"until"`
+		Before        *uint64 `json:"before"`
+		Limit         int     `json:"limit"`
+	}) (map[string]any, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		since, hasSince := timeArg(q.Since)
+		until, hasUntil := timeArg(q.Until)
+		limit := limitOf(q.Limit)
+		found := []*EventRow{}
+		out := map[string]any{}
+		positions := byTenant[qry.Tenant]
+		for i := len(positions) - 1; i >= 0; i-- {
+			row := events[positions[i]]
+			if q.Before != nil && row.Position >= *q.Before {
+				continue
+			}
+			if q.Type != "" && q.Type != row.Type && !(strings.HasSuffix(q.Type, ".*") && strings.HasPrefix(row.Type, strings.TrimSuffix(q.Type, "*"))) {
+				continue
+			}
+			if q.AggregateType != "" && q.AggregateType != row.AggregateType {
+				continue
+			}
+			at, _ := time.Parse("2006-01-02T15:04:05.000Z", row.At)
+			if (hasSince && at.Before(since)) || (hasUntil && at.After(until)) {
+				continue
+			}
+			if len(found) == limit {
+				out["next"] = found[len(found)-1].Position
+				break
+			}
+			found = append(found, row)
+		}
+		out["events"] = found
+		return out, nil
+	})
+	caseOf := func(tenant, process, caseID string) *CaseRow {
+		positions := byAggregate[tenant+"|process."+process+"|"+caseID]
+		if len(positions) == 0 {
+			return nil
+		}
+		c := &CaseRow{Process: process, CaseID: caseID, State: "running", StartedAt: events[positions[0]].At, Steps: []CaseStep{}}
+		for _, p := range positions {
+			e := events[p]
+			var data map[string]any
+			_ = json.Unmarshal(e.Data, &data)
+			text := func(k string) string { s, _ := data[k].(string); return s }
+			switch e.Type {
+			case "process.ProcessStarted":
+				c.Key = text("key")
+			case "process.StepReached":
+				c.Step, c.WaitingUntil = nonEmpty(text("step")), nil
+			case "process.TimerSet":
+				if at, ok := data["at"].(float64); ok {
+					c.WaitingUntil = nonEmpty(isoTime(time.UnixMilli(int64(at))))
+				}
+			case "process.StepCompleted":
+				c.Steps = append(c.Steps, CaseStep{Step: text("step"), Outcome: text("outcome"), Next: nonEmpty(text("next")), At: e.At})
+			case "process.IncidentRaised":
+				c.State, c.Incident = "incident", &Incident{Code: text("code"), Message: text("message")}
+			case "process.IncidentResolved":
+				c.State, c.Incident = "running", nil
+			case "process.CaseCancelled":
+				c.State, c.End = "cancelled", nonEmpty(text("end"))
+			case "process.ProcessEnded":
+				if c.State != "cancelled" {
+					c.State = "ended"
+				}
+				if end := text("end"); end != "" {
+					c.End = &end
+				}
+				c.EndedAt, c.Step, c.WaitingUntil = nonEmpty(e.At), nil, nil
+			}
+		}
+		return c
+	}
+	Answer(view, "GetCase", func(qry *QueryContext, q struct {
+		Process string `json:"process"`
+		CaseID  string `json:"caseId"`
+	}) (*CaseRow, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if c := caseOf(qry.Tenant, q.Process, q.CaseID); c != nil {
+			return c, nil
+		}
+		return nil, Reject("not_found", fmt.Sprintf("No case %s of %s", q.CaseID, q.Process))
+	})
+	Answer(view, "ListCases", func(qry *QueryContext, q struct {
+		Process string `json:"process"`
+		Key     string `json:"key"`
+		State   string `json:"state"`
+		Limit   int    `json:"limit"`
+	}) (map[string]any, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		ids := cases[qry.Tenant+"|"+q.Process]
+		found := []*CaseRow{}
+		for i := len(ids) - 1; i >= 0; i-- {
+			c := caseOf(qry.Tenant, q.Process, ids[i])
+			if (q.Key != "" && c.Key != q.Key) || (q.State != "" && c.State != q.State) {
+				continue
+			}
+			c.Steps = []CaseStep{}
+			found = append(found, c)
+			if len(found) == limitOf(q.Limit) {
+				break
+			}
+		}
+		return map[string]any{"cases": found}, nil
+	})
+
+	qualified := map[string]any{"type": "string", "description": "Qualified: domain.type, e.g. shop.order"}
+	limit := map[string]any{"type": "integer", "minimum": 1, "maximum": maxRows, "description": fmt.Sprintf("At most this many (default 50, at most %d)", maxRows)}
+	process := map[string]any{"type": "string", "description": "The process, qualified: shop.fulfilment"}
+	d.Query("GetEvents").Tool(ToolOptions{Area: area,
+		Description: "The history of one aggregate (an order, a customer, ...): its events in order, when, and who sent the command behind each. Personal data is left out. Page on with after: next.",
+		Input: map[string]any{"type": "object", "properties": map[string]any{"aggregateType": qualified, "aggregateId": map[string]any{"type": "string"},
+			"after": map[string]any{"type": "integer", "minimum": 0}, "limit": limit}, "required": []any{"aggregateType", "aggregateId"}, "additionalProperties": false},
+	}).target = &queryTarget{field: "aggregateId", typeField: "aggregateType"}
+	d.Query("FindEvents").Tool(ToolOptions{Area: area,
+		Description: "Searches the tenant's events, newest first: by type (shop.OrderPlaced, or shop.* for a domain), by aggregate type, by time (ISO dates). Personal data is left out. Page on with before: next.",
+		Input: map[string]any{"type": "object", "properties": map[string]any{"type": map[string]any{"type": "string"}, "aggregateType": qualified,
+			"since": map[string]any{"type": "string"}, "until": map[string]any{"type": "string"}, "before": map[string]any{"type": "integer", "minimum": 0}, "limit": limit},
+			"additionalProperties": false},
+	})
+	d.Query("GetCase").Tool(ToolOptions{Area: area,
+		Description: "Where one business process case stands: its step, what it waits for (until when), an incident, the steps so far, and how it ended.",
+		Input: map[string]any{"type": "object", "properties": map[string]any{"process": process, "caseId": map[string]any{"type": "string", "description": "The case's ID: o1#1"}},
+			"required": []any{"process", "caseId"}, "additionalProperties": false},
+	})
+	d.Query("ListCases").Tool(ToolOptions{Area: area,
+		Description: "A business process's cases, newest first: by key (what a case is about, e.g. an order's ID) or state (running, incident, ended, cancelled).",
+		Input: map[string]any{"type": "object", "properties": map[string]any{"process": process, "key": map[string]any{"type": "string"},
+			"state": map[string]any{"enum": []any{"running", "incident", "ended", "cancelled"}}, "limit": limit},
+			"required": []any{"process"}, "additionalProperties": false},
+	})
+	return d
 }

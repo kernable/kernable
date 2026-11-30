@@ -265,9 +265,14 @@ type HandlerOption func(*eventHandler)
 // Raw gets events as stored, without upcasting, whatever their schema (for archives and exports).
 func Raw() HandlerOption { return func(h *eventHandler) { h.raw = true } }
 
+// Sealed never gets the vault's values, even with vault_read: vault fields are null and named in
+// Event.Redacted (for indexes that must not hold personal data).
+func Sealed() HandlerOption { return func(h *eventHandler) { h.sealed = true } }
+
 type eventHandler struct {
-	fn  func(*ListenerContext, any) error
-	raw bool
+	fn     func(*ListenerContext, any) error
+	raw    bool
+	sealed bool
 }
 
 type middleware struct {
@@ -329,8 +334,8 @@ func (l *Listener) qualify(t string) string {
 // domain; one handler per type. The listener acknowledges an event only after the handler
 // returned; if it fails, the event is delivered again. Panics for a malformed type.
 func On[D any](l *Listener, eventType string, fn func(ctx *ListenerContext, data D) error, options ...HandlerOption) {
-	if !unqualified.MatchString(eventType) && !qualifiedOrDomain.MatchString(eventType) {
-		panic(fmt.Sprintf("kernable: listen to a type (Type), a qualified type (domain.Type) or a domain (domain.*), not %q", eventType))
+	if eventType != "*" && !unqualified.MatchString(eventType) && !qualifiedOrDomain.MatchString(eventType) {
+		panic(fmt.Sprintf("kernable: listen to a type (Type), a qualified type (domain.Type), a domain (domain.*) or every event (*), not %q", eventType))
 	}
 	h := &eventHandler{fn: func(ctx *ListenerContext, data any) error {
 		d, err := into[D](data)
@@ -341,6 +346,10 @@ func On[D any](l *Listener, eventType string, fn func(ctx *ListenerContext, data
 	}}
 	for _, o := range options {
 		o(h)
+	}
+	if eventType == "*" {
+		l.handlers["*"] = h
+		return
 	}
 	l.handlers[l.qualify(eventType)] = h
 }
@@ -665,8 +674,11 @@ func (s *listenerStream) listen(ctx context.Context, start *uint64, ready func()
 		Name: l.Name, KeyId: h.c.key.ID, Protocol: Protocol, Order: o.Order, Service: h.service, Live: o.Live,
 		Instance: instance, Single: single, Deployment: h.c.deployment, Reactor: l.reactor, FromPosition: start,
 	}
-	for t := range l.handlers {
-		hello.EventTypes = append(hello.EventTypes, t)
+	// *: every event the key may read (an empty list asks for all of them).
+	if _, all := l.handlers["*"]; !all {
+		for t := range l.handlers {
+			hello.EventTypes = append(hello.EventTypes, t)
+		}
 	}
 	for t := range l.queries {
 		hello.QueryTypes = append(hello.QueryTypes, t)
@@ -924,6 +936,9 @@ func (s *listenerStream) handleBatch(ctx context.Context, b *pb.Batch) ([]*pb.Pa
 		if entry == nil {
 			entry = l.handlers[e.Domain+".*"]
 		}
+		if entry == nil {
+			entry = l.handlers["*"]
+		}
 		var known uint32
 		if entry != nil && !entry.raw {
 			known = newerThanKnown(l.domains[e.Domain], e.EventType, e.Schema)
@@ -942,7 +957,11 @@ func (s *listenerStream) handleBatch(ctx context.Context, b *pb.Batch) ([]*pb.Pa
 				}
 			}
 		case entry != nil:
-			stored, err := storedOf(e, b.Vault)
+			vault := b.Vault
+			if entry.sealed {
+				vault = nil
+			}
+			stored, err := storedOf(e, vault)
 			if err != nil {
 				return nil, nil, err
 			}

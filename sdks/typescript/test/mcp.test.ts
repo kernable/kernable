@@ -86,7 +86,9 @@ test("an agent orders over MCP: recorded, once, refused over the limit, approved
     assert.equal((await rpc(url, { jsonrpc: "2.0", method: "notifications/initialized" }, { ...as, "mcp-session-id": session })).status, 202);
 
     const list = await rpc(url, { jsonrpc: "2.0", id: ++n, method: "tools/list" }, { ...as, "mcp-session-id": session });
-    assert.deepEqual(list.body.result.tools.map((t: { name: string }) => t.name), ["shop_Place", "shop_ListOrders", "mcp_approval"]);
+    assert.deepEqual(list.body.result.tools.map((t: { name: string }) => t.name), [
+      "shop_Place", "shop_ListOrders", "kernable_GetEvents", "kernable_FindEvents", "kernable_GetCase", "kernable_ListCases", "mcp_approval",
+    ]);
 
     // Within the limit: placed at once, with its events; the person and the client recorded.
     const placed = await call("shop_Place", { sku: "steel-4mm", qty: 20, euros: 750, request_id: "r1" }, session);
@@ -187,6 +189,68 @@ test("over stdio: the agent starts the app, talks JSON lines, and the app ends w
     child.stdin!.end();
     const [code] = await once(child, "exit");
     assert.equal(code, 0, "the app ends once the agent's input ends");
+    await kernel.dispose();
+  }
+});
+
+test("the kernel's events and process cases, as tools: one aggregate's history, a search, a case, vault fields left out", async () => {
+  const kernel = new TestKernel(["shop.*", "mcp.*"], [], { processes: true });
+  await kernel.start();
+  const kernable = new Kernable({ url: kernel.url, key: kernel.appKey });
+  const shop = domain("shop");
+  shop.event("CustomerRegistered", 1).personal(["email"], (_d, id) => id);
+  shop.aggregate("customer", {}).command("Register", (_s, data: { email: string }) => [{ type: "CustomerRegistered", data }]);
+  shop.aggregate("order", { placed: false })
+    .apply("OrderPlaced", (s) => { s.placed = true; })
+    .command("Place", (_s, data: { customerId: string }) => [{ type: "OrderPlaced", data }])
+    .command("Confirm", () => [{ type: "OrderConfirmed" }]);
+  shop.process("fulfilment")
+    .start("OrderPlaced", { key: "aggregateId", data: { orderId: "aggregateId" } })
+    .command("confirm", "order.Confirm", { aggregate: "case.orderId" })
+    .end("done");
+  const port = await freePort();
+  const app = kernable.app({ service: "shop", domains: [shop], mcp: { enabled: true, port, context: { senderIdentity: "ann" } } });
+  const running = app.run();
+  const url = `http://127.0.0.1:${port}/mcp`;
+  let n = 0;
+  const call = async (name: string, args: unknown) =>
+    (await rpc(url, { jsonrpc: "2.0", id: ++n, method: "tools/call", params: { name, arguments: args } })).body.result;
+  try {
+    await app.ready;
+    const as = { context: { senderIdentity: "ann" } };
+    await kernable.submit({ domain: "shop", aggregateType: "customer", aggregateId: "c1", type: "Register", data: { email: "ann@example.com" }, ...as });
+    await kernable.submit({ domain: "shop", aggregateType: "order", aggregateId: "o1", type: "Place", data: { customerId: "c1" }, ...as });
+    // One aggregate's history, in order, with who sent each command.
+    let history: { events: { type: string; by: string | null }[] } = { events: [] };
+    for (let i = 0; i < 100 && history.events.length < 2; i++) {
+      history = (await call("kernable_GetEvents", { aggregateType: "shop.order", aggregateId: "o1" })).structuredContent;
+      if (history.events.length < 2) await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.deepEqual(history.events.map((e) => e.type), ["shop.OrderPlaced", "shop.OrderConfirmed"]);
+    assert.equal(history.events[0].by, "ann");
+    // Personal data never reaches the model, though the app's key may read the vault.
+    const found = (await call("kernable_FindEvents", { type: "shop.CustomerRegistered" })).structuredContent.events;
+    assert.equal(found.length, 1);
+    assert.deepEqual(found[0].data, { email: null });
+    assert.deepEqual(found[0].redacted, ["email"]);
+    assert.equal((await call("kernable_FindEvents", { type: "shop.*", limit: 1 })).structuredContent.events.length, 1);
+    // The process case: where it stands and how it went.
+    let cases: { caseId: string; state: string; key: string }[] = [];
+    for (let i = 0; i < 100 && cases[0]?.state !== "ended"; i++) {
+      cases = (await call("kernable_ListCases", { process: "shop.fulfilment", key: "o1" })).structuredContent.cases;
+      if (cases[0]?.state !== "ended") await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(cases[0].state, "ended", JSON.stringify(cases));
+    const c = (await call("kernable_GetCase", { process: "shop.fulfilment", caseId: cases[0].caseId })).structuredContent;
+    assert.equal(c.key, "o1");
+    assert.equal(c.end, "done");
+    assert.deepEqual(c.steps.map((s: { step: string; outcome: string }) => `${s.step}:${s.outcome}`), ["confirm:committed"]);
+    const missing = await call("kernable_GetCase", { process: "shop.fulfilment", caseId: "nope" });
+    assert.equal(missing.isError, true);
+  } finally {
+    app.stop();
+    await Promise.allSettled([running]);
+    kernable.close();
     await kernel.dispose();
   }
 });

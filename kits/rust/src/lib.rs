@@ -36,8 +36,8 @@ use kernable::Domain;
 pub use shared::constants::{RelyingParty, use_passkeys};
 
 /// Every domain of the kit, built anew, ready for an app: `kernable.app(App::new("kit").domains(kit_domains()))`.
-/// The kit's MCP tools are declared on them, each off until an app names its area
-/// (`Mcp::new().area("kit.groups")`; see [`mcp`]).
+/// The kit's MCP tools are declared on them: the reads with MCP on, the writes once allowed
+/// (`Mcp::new().allow("kit.groups")`; see [`mcp`]).
 pub fn kit_domains() -> Vec<Domain> {
     let domains = vec![
         tenancy::tenancy().domain,

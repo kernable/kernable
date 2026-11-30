@@ -22,7 +22,7 @@ def kit_domains() -> list[Domain]:
     return [tenancy_domain, account_domain, identity_domain, group_domain, invitation_domain]
 
 
-# The kit's MCP tools, each off until an app names its area (`Mcp(areas=["kit.groups"])`).
+# The kit's MCP tools: the reads with MCP on, the writes once allowed (`Mcp(allow=["kit.groups"])`).
 declare_kit_tools([tenancy_domain, account_domain, identity_domain, group_domain, invitation_domain])
 
 

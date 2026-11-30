@@ -404,7 +404,7 @@ func TestAnAgentOrdersOverMCPRecordedOnceRefusedOverTheLimitApprovedByAPerson(t 
 	for _, tool := range list["result"].(map[string]any)["tools"].([]any) {
 		names = append(names, tool.(map[string]any)["name"].(string))
 	}
-	if !reflect.DeepEqual(names, []string{"shop_Place", "shop_ListOrders", "mcp_approval"}) {
+	if !reflect.DeepEqual(names, []string{"shop_Place", "shop_ListOrders", "kernable_GetEvents", "kernable_FindEvents", "kernable_GetCase", "kernable_ListCases", "mcp_approval"}) {
 		t.Fatal(names)
 	}
 
@@ -534,5 +534,94 @@ func TestOverStdioTheAgentStartsTheAppTalksJSONLinesAndTheAppEndsWithItsInput(t 
 	case <-time.After(20 * time.Second):
 		cmd.Process.Kill()
 		t.Fatal("the app did not end with its input")
+	}
+}
+
+func TestTheKernelsEventsAndProcessCasesAsToolsVaultFieldsLeftOut(t *testing.T) {
+	kernel := newTestKernel(t, []string{"shop.*", "mcp.*"}, kernelOptions{processes: true})
+	kernel.start()
+	c := kernel.client()
+	shop := NewDomain("shop")
+	shop.Event("CustomerRegistered", 1).Personal([]string{"email"}, func(_ map[string]any, id string) string { return id })
+	Handle(NewAggregate(shop, "customer", struct{}{}), "Register", func(_ *CommandContext, _ struct{}, d map[string]any) ([]NewEvent, error) {
+		return Events(Event("CustomerRegistered", d)), nil
+	})
+	order := NewAggregate(shop, "order", struct{}{})
+	Handle(order, "Place", func(_ *CommandContext, _ struct{}, d map[string]any) ([]NewEvent, error) {
+		return Events(Event("OrderPlaced", d)), nil
+	})
+	Handle(order, "Confirm", func(_ *CommandContext, _ struct{}, _ map[string]any) ([]NewEvent, error) {
+		return Events(Event("OrderConfirmed", nil)), nil
+	})
+	shop.Process("fulfilment").
+		Start("OrderPlaced", StartOptions{Key: "aggregateId", Data: Mapping{"orderId": "aggregateId"}}).
+		Command("confirm", "order.Confirm", CommandStep{Aggregate: "case.orderId"}).
+		End("done")
+	port := freeTCPPort(t)
+	app, err := c.App(AppOptions{Service: "shop", Domains: []*Domain{shop}, MCP: &MCPOptions{Enabled: true, Port: port, Context: &RequestContext{SenderIdentity: "ann"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	running(t, func(ctx context.Context) error { return app.Run(ctx) })
+	select {
+	case <-app.Ready():
+	case <-time.After(10 * time.Second):
+		t.Fatal("not ready")
+	}
+	url := fmt.Sprintf("http://127.0.0.1:%d/mcp", port)
+	call := func(name, args string) map[string]any {
+		res, err := http.Post(url, "application/json", strings.NewReader(fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, name, args)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(res.Body).Decode(&out)
+		return out["result"].(map[string]any)
+	}
+	ctx := context.Background()
+	ann := &RequestContext{SenderIdentity: "ann"}
+	if _, err := c.Submit(ctx, Command{Domain: "shop", AggregateType: "customer", AggregateID: "c1", Type: "Register", Data: map[string]any{"email": "ann@example.com"}, Context: ann}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Submit(ctx, Command{Domain: "shop", AggregateType: "order", AggregateID: "o1", Type: "Place", Data: map[string]any{"customerId": "c1"}, Context: ann}); err != nil {
+		t.Fatal(err)
+	}
+	var history []any
+	for i := 0; i < 100 && len(history) < 2; i++ {
+		history = call("kernable_GetEvents", `{"aggregateType":"shop.order","aggregateId":"o1"}`)["structuredContent"].(map[string]any)["events"].([]any)
+		if len(history) < 2 {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	if len(history) != 2 || history[0].(map[string]any)["type"] != "shop.OrderPlaced" || history[1].(map[string]any)["type"] != "shop.OrderConfirmed" || history[0].(map[string]any)["by"] != "ann" {
+		t.Fatal(history)
+	}
+	found := call("kernable_FindEvents", `{"type":"shop.CustomerRegistered"}`)["structuredContent"].(map[string]any)["events"].([]any)
+	if len(found) != 1 || !reflect.DeepEqual(found[0].(map[string]any)["data"], map[string]any{"email": nil}) || !reflect.DeepEqual(found[0].(map[string]any)["redacted"], []any{"email"}) {
+		t.Fatal("personal data never reaches the model", found)
+	}
+	if n := len(call("kernable_FindEvents", `{"type":"shop.*","limit":1}`)["structuredContent"].(map[string]any)["events"].([]any)); n != 1 {
+		t.Fatal(n)
+	}
+	var cases []any
+	for i := 0; i < 100; i++ {
+		cases = call("kernable_ListCases", `{"process":"shop.fulfilment","key":"o1"}`)["structuredContent"].(map[string]any)["cases"].([]any)
+		if len(cases) > 0 && cases[0].(map[string]any)["state"] == "ended" {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if len(cases) == 0 || cases[0].(map[string]any)["state"] != "ended" {
+		t.Fatal(cases)
+	}
+	caseID := cases[0].(map[string]any)["caseId"].(string)
+	got := call("kernable_GetCase", fmt.Sprintf(`{"process":"shop.fulfilment","caseId":%q}`, caseID))["structuredContent"].(map[string]any)
+	steps := got["steps"].([]any)
+	if got["key"] != "o1" || got["end"] != "done" || len(steps) != 1 || steps[0].(map[string]any)["step"] != "confirm" || steps[0].(map[string]any)["outcome"] != "committed" {
+		t.Fatal(got)
+	}
+	if call("kernable_GetCase", `{"process":"shop.fulfilment","caseId":"nope"}`)["isError"] != true {
+		t.Fatal("no such case")
 	}
 }

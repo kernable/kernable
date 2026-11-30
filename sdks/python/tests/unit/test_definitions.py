@@ -32,12 +32,13 @@ class ListenerDefinitionTest(unittest.TestCase):
             carts.on("Identity.Account.Registered")
 
     def test_listener_types_are_checked_when_defined(self):
-        # A bare `*` is not the own domain (that is `counters.*`), as in TypeScript and Rust.
+        # A bare `*` is every event the key may read, not the own domain (that is `counters.*`),
+        # as in TypeScript, Go and Rust.
         model = domain("counters").read_model("model")
-        for event_type in ("Added", "crm.Created", "crm.*", "counters.*"):
+        for event_type in ("Added", "crm.Created", "crm.*", "counters.*", "*"):
             model.on(event_type, lambda data: None)
-        self.assertEqual(list(model._handlers), ["counters.Added", "crm.Created", "crm.*", "counters.*"])
-        for event_type in ("*", "", "crm.a.b", "Add*"):
+        self.assertEqual(list(model._handlers), ["counters.Added", "crm.Created", "crm.*", "counters.*", "*"])
+        for event_type in ("", "crm.a.b", "Add*", "*.*"):
             with self.assertRaises(ValueError, msg=event_type):
                 model.on(event_type, lambda data: None)
 

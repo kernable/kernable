@@ -59,7 +59,7 @@ import {
   Command, Event, Query, bind, boundOrThrow, dataOf, typeOf as messageType,
   type AnswerOf, type CommandClass, type EventClass, type Fields, type MessageStatics, type QueryClass, type QueryTarget, type ToolOptions,
 } from "./messages.ts";
-import { McpServer, approvalsDomain, mcpSettings, toolsOf, type McpOptions } from "./mcp.ts";
+import { McpServer, approvalsDomain, eventsDomain, mcpSettings, toolsOf, type McpOptions } from "./mcp.ts";
 import { Store } from "./store.ts";
 import { ProcessBuilder, type ProcessModel, type ProcessVersion } from "./process.ts";
 
@@ -67,8 +67,8 @@ export { Key } from "./signing.ts";
 export { Store } from "./store.ts";
 export { Command, Event, Query } from "./messages.ts";
 export type { AnswerOf, CommandClass, EventClass, Fields, JsonSchema, Once, PersonalFields, QueryClass, QueryTarget, SubjectOf, ToolOptions } from "./messages.ts";
-export { APPROVAL_TOOL, MCP_VERSIONS, McpServer, approvalsDomain, approve, checkSchema, decline, mcpSettings, toolsOf } from "./mcp.ts";
-export type { ApprovalRow, McpOptions, McpSettings, McpTool } from "./mcp.ts";
+export { APPROVAL_TOOL, MCP_VERSIONS, McpServer, approvalsDomain, approve, checkSchema, decline, eventsDomain, mcpSettings, toolsOf } from "./mcp.ts";
+export type { ApprovalRow, CaseRow, EventRow, McpOptions, McpSettings, McpTool } from "./mcp.ts";
 export { ProcessBuilder, value } from "./process.ts";
 export type {
   CancelOnOptions, CommandStepOptions, DecideCase, DecideOptions, Duration, Literal, Mapping, ProcessModel, ProcessStep, ProcessVersion,
@@ -884,9 +884,12 @@ export class QuerySchema {
 /** The wire target of a query: the declared aggregate type, qualified, and the ID from `data`. */
 function queryTarget(def: QueryTarget | undefined, domain: string, data: unknown): { aggregate_type: string; aggregate_id: string } | undefined {
   if (!def) return undefined;
-  const id = data !== null && typeof data === "object" ? (data as Record<string, unknown>)[def.field] : undefined;
+  const fields = data !== null && typeof data === "object" ? (data as Record<string, unknown>) : {};
+  const id = fields[def.field];
   if (typeof id !== "string" || !id) return undefined; // no ID: no target, so a rule that needs one refuses
-  return { aggregate_type: def.aggregateType.includes(".") ? def.aggregateType : `${domain}.${def.aggregateType}`, aggregate_id: id };
+  const type = def.typeField ? fields[def.typeField] : def.aggregateType;
+  if (typeof type !== "string" || !type) return undefined;
+  return { aggregate_type: type.includes(".") ? type : `${domain}.${type}`, aggregate_id: id };
 }
 
 /**
@@ -2149,7 +2152,22 @@ export class Kernable {
     let server: McpServer | undefined;
     if (mcp) {
       const approvals = mcp.options.approvals ?? "mcp";
-      const tools = toolsOf(domains, approvals, mcp.options.areas ?? []);
+      // The kernel's events and process cases, as tools: checked per person when a middleware
+      // checks every request (the kit's checks `*`); without one, offered only where only the
+      // machine's own users reach the endpoint, unless allowed.
+      const checks = (types: string[]) => types.some((t) => t === "*" || t === "kernable.*" || t.startsWith("kernable."));
+      const checked = mcp.options.checked ?? domains.some((d) => d.listeners.some((l) => [...l.middlewares.values()].some((m) => checks(m.options.types))));
+      const local = mcp.transport === "stdio" || ["127.0.0.1", "::1", "localhost"].includes(mcp.host);
+      if (!domains.some((d) => d.name === "kernable")) domains = [...domains, eventsDomain(checked || local ? undefined : "kernable")];
+      if (!checked) {
+        this.log.print(
+          "warn", "mcp",
+          local
+            ? "the event and process tools are offered without a middleware: whoever reaches this endpoint reads every event of the tenant"
+            : "the event and process tools are off: no middleware checks them, and the endpoint is open to the network (allow: [\"kernable\"] to offer them anyway)",
+        );
+      }
+      const tools = toolsOf(domains, approvals, mcp.options.allow ?? []);
       if (tools.some((t) => t.def.approval) && !domains.some((d) => d.name === approvals)) domains = [...domains, approvalsDomain(approvals)];
       this.use(...domains);
       server = new McpServer(this, mcp, tools, mcp.options.name ?? service, options.version ?? "0");
@@ -2837,6 +2855,11 @@ export interface HandlerOptions {
    * By default a listener stops at an event whose schema it does not know.
    */
   raw?: boolean;
+  /**
+   * `false`: never get the vault's values, even with `vault_read`: vault fields are `null` and
+   * listed in `redacted` (for indexes that must not hold personal data).
+   */
+  vault?: boolean;
 }
 type QueryHandler = (data: unknown, qry: QueryMeta, ctx: QueryContext) => unknown;
 /**
@@ -2894,7 +2917,7 @@ export class Listener {
   /** The options it was defined with, including the defaults of `readModel` or `reactor`. */
   readonly options: ListenerOptions;
   /** Event handlers per qualified event type or domain (`domain.*`). */
-  readonly handlers = new Map<string, { handler: EventHandler; raw: boolean }>();
+  readonly handlers = new Map<string, { handler: EventHandler; raw: boolean; sealed?: boolean }>();
   /** Query handlers per qualified query type. */
   readonly queries = new Map<string, QueryHandler>();
   /** The middleware handlers and their qualified types, before and after requests. */
@@ -2952,10 +2975,10 @@ export class Listener {
       eventType = `${binding.domain}.${messageType(event)}`;
       if (!this.domains.has(binding.domain) && binding.schemas) this.domains.set(binding.domain, binding.schemas as Domain);
     }
-    if (!UNQUALIFIED.test(eventType) && !QUALIFIED_OR_DOMAIN.test(eventType)) {
-      throw new Error(`listen to a type (Type), a qualified type (domain.Type) or a domain (domain.*), not ${JSON.stringify(eventType)}`);
+    if (eventType !== "*" && !UNQUALIFIED.test(eventType) && !QUALIFIED_OR_DOMAIN.test(eventType)) {
+      throw new Error(`listen to a type (Type), a qualified type (domain.Type), a domain (domain.*) or every event (*), not ${JSON.stringify(eventType)}`);
     }
-    this.handlers.set(this.qualify(eventType), { handler: handler as EventHandler, raw: options.raw ?? false });
+    this.handlers.set(eventType === "*" ? "*" : this.qualify(eventType), { handler: handler as EventHandler, raw: options.raw ?? false, sealed: options.vault === false });
     return this;
   }
 
@@ -3268,7 +3291,8 @@ export class ListenerHandle {
           key_id: this.key.id,
           protocol: PROTOCOL,
           order: options.order ?? 0,
-          event_types: [...handlers.keys()],
+          // `*`: every event the key may read (an empty list asks for all of them).
+          event_types: handlers.has("*") ? [] : [...handlers.keys()],
           query_types: [...queries.keys()],
           ...(start === undefined ? {} : { from_position: start }),
           service: this.service,
@@ -3438,7 +3462,7 @@ export class ListenerHandle {
     const retries = (batch.retries ?? []).map((e) => ({ e, retry: true }));
     for (const { e, retry } of [...retries, ...batch.events.map((e) => ({ e, retry: false }))]) {
       if (!retry && e.global_position <= this.position) continue; // handled already
-      const entry = handlers.get(`${e.domain}.${e.event_type}`) ?? handlers.get(`${e.domain}.*`);
+      const entry = handlers.get(`${e.domain}.${e.event_type}`) ?? handlers.get(`${e.domain}.*`) ?? handlers.get("*");
       const known = entry && !entry.raw ? newerThanKnown(domains.get(e.domain)?.events, e.event_type, e.schema) : undefined;
       if (entry && known !== undefined) {
         // Newer than this code: a newer deployment wrote it. No handler call.
@@ -3456,7 +3480,7 @@ export class ListenerHandle {
           }
         }
       } else if (entry) {
-        const stored = toStored(e, batch.vault);
+        const stored = toStored(e, entry.sealed ? [] : batch.vault);
         const { data, request, ...evt } = entry.raw
           ? stored
           : { ...stored, ...upcast(domains.get(e.domain)?.events, e.domain, e.event_type, e.schema, stored.data) };

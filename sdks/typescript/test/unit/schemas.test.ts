@@ -33,7 +33,10 @@ test("listener types without a domain are the listener's own", () => {
   const mails = shop.reactor("mails");
   assert.deepEqual([mails.options.order, mails.options.start], [10, undefined]);
 
-  assert.throws(() => Carts.on("*", () => {}), /listen to a type/);
+  // Every event the key may read: the kernel's own list for an empty one.
+  const all = shop.readModel("everything").on("*", () => {});
+  assert.deepEqual([...all.handlers.keys()], ["*"]);
+  assert.throws(() => Carts.on("*.*", () => {}), /listen to a type/);
   assert.throws(() => Carts.on("a.b.c", () => {}), /listen to a type/);
   assert.throws(() => Carts.query("Identity.*", () => null), /answer a query type/);
   assert.throws(() => Carts.middleware({ types: ["a.b.c"] }, () => {}), /check `\*`/);

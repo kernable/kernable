@@ -1,6 +1,7 @@
 // The kit's MCP tools (mcp-tools.json, a copy of kits/fixtures/mcp-tools.json): what an AI agent
-// may call for a person, each in an area that is off until the app names it
-// (`mcp: { areas: ["kit.groups"] }`). Sign-in, passwords, keys and the like are never tools.
+// may call for a person: the reads as soon as the app switches MCP on, the writes that change who
+// may do what once allowed (`mcp: { allow: ["kit.groups"] }`). Sign-in, passwords, keys and the
+// like are never tools.
 
 import { readFileSync } from "node:fs";
 
@@ -10,7 +11,8 @@ import type { Domain, JsonSchema, ToolOptions } from "@kernable/sdk";
 export interface KitTool {
   type: string;
   kind: "command" | "query";
-  area: string;
+  /** The writes that change who may do what: offered only when the app allows the area. */
+  area?: string;
   description: string;
   input?: JsonSchema;
   aggregateIdField?: string;
@@ -28,7 +30,7 @@ export function declareKitTools(domains: Domain[]): void {
     if (!domain) throw new Error(`the kit's tool ${t.type}: no domain ${name}`);
     const options: ToolOptions = {
       description: t.description,
-      area: t.area,
+      ...(t.area ? { area: t.area } : {}),
       ...(t.input ? { input: t.input } : {}),
       ...(t.aggregateIdField ? { aggregateId: t.aggregateIdField } : {}),
       ...(t.destructive ? { destructive: true } : {}),

@@ -16,7 +16,9 @@ use std::{
 use common::TestKernel;
 use kernable::{
     App, ApprovalOptions, Domain, Mcp, McpCaller, McpServer, NewEvent, Once, Query, Rejected,
-    RequestContext, Tool, approve, check_schema, decline, domain, tools_of,
+    RequestContext, Tool, approve, check_schema, decline, domain,
+    process::{Send, Start},
+    tools_of,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -564,7 +566,18 @@ async fn an_agent_orders_over_mcp_recorded_once_refused_over_the_limit_approved_
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["shop_Place", "shop_ListOrders", "mcp_approval"]);
+    assert_eq!(
+        names,
+        [
+            "shop_Place",
+            "shop_ListOrders",
+            "kernable_GetEvents",
+            "kernable_FindEvents",
+            "kernable_GetCase",
+            "kernable_ListCases",
+            "mcp_approval"
+        ]
+    );
     let call = |name: &'static str, args: Value| {
         let with = with.map(|(k, v)| (k, v.to_owned()));
         async move {
@@ -853,4 +866,158 @@ async fn over_stdio_the_agent_starts_the_app_talks_json_lines_and_the_app_ends_w
         .unwrap()
         .unwrap();
     assert!(status.success(), "the app ends once the agent's input ends");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_kernels_events_and_process_cases_as_tools_vault_fields_left_out() {
+    let kernel = TestKernel::new(&["shop.*", "mcp.*"], &[]);
+    kernel.start().await;
+    let kernable = kernel.client();
+    let shop = domain("shop");
+    shop.event("CustomerRegistered", 1)
+        .personal(&["email"], |_, id| id.to_owned());
+    shop.aggregate("customer", json!({}))
+        .command("Register", |_, data: Value, _, _| {
+            Ok(vec![NewEvent::new("CustomerRegistered", data)])
+        });
+    let order = shop.aggregate("order", json!({}));
+    order.command("Place", |_, data: Value, _, _| {
+        Ok(vec![NewEvent::new("OrderPlaced", data)])
+    });
+    order.command("Confirm", |_, _: Value, _, _| {
+        Ok(vec![NewEvent::new("OrderConfirmed", ())])
+    });
+    shop.process("fulfilment")
+        .start_named(
+            "OrderPlaced",
+            Start::key("aggregate_id").data([("order_id", "aggregate_id")]),
+        )
+        .command_named("confirm", "order.Confirm", Send::aggregate("case.order_id"))
+        .end("done");
+    let port = free_port();
+    let ann = RequestContext {
+        sender_identity: "ann".into(),
+        ..RequestContext::default()
+    };
+    let app = kernable
+        .app(
+            App::new()
+                .service("shop")
+                .domain(&shop)
+                .mcp(Mcp::new().enabled(true).port(port).context(ann.clone())),
+        )
+        .unwrap();
+    let running = {
+        let app = app.clone();
+        tokio::spawn(async move { app.run().await })
+    };
+    tokio::time::timeout(Duration::from_secs(10), app.ready())
+        .await
+        .expect("the app connects");
+    let call = |name: &'static str, args: Value| async move {
+        http(port, "POST", Some(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } })), &[])
+            .await
+            .2["result"]
+            .clone()
+    };
+    kernable
+        .submit(
+            kernable::Submit::new("shop", "customer", "c1", "Register")
+                .data(json!({ "email": "ann@example.com" }))
+                .context(ann.clone()),
+        )
+        .await
+        .unwrap();
+    kernable
+        .submit(
+            kernable::Submit::new("shop", "order", "o1", "Place")
+                .data(json!({ "customerId": "c1" }))
+                .context(ann),
+        )
+        .await
+        .unwrap();
+    let mut history = Value::Null;
+    for _ in 0..100 {
+        history = call(
+            "kernable_GetEvents",
+            json!({ "aggregateType": "shop.order", "aggregateId": "o1" }),
+        )
+        .await["structuredContent"]["events"]
+            .clone();
+        if history.as_array().is_some_and(|h| h.len() >= 2) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        (history[0]["type"].as_str(), history[1]["type"].as_str()),
+        (Some("shop.OrderPlaced"), Some("shop.OrderConfirmed")),
+        "{history}"
+    );
+    assert_eq!(history[0]["by"], "ann");
+    let found = call(
+        "kernable_FindEvents",
+        json!({ "type": "shop.CustomerRegistered" }),
+    )
+    .await["structuredContent"]["events"]
+        .clone();
+    assert_eq!(
+        (found[0]["data"].clone(), found[0]["redacted"].clone()),
+        (json!({ "email": null }), json!(["email"])),
+        "personal data never reaches the model"
+    );
+    assert_eq!(
+        call(
+            "kernable_FindEvents",
+            json!({ "type": "shop.*", "limit": 1 })
+        )
+        .await["structuredContent"]["events"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let mut cases = Value::Null;
+    for _ in 0..100 {
+        cases = call(
+            "kernable_ListCases",
+            json!({ "process": "shop.fulfilment", "key": "o1" }),
+        )
+        .await["structuredContent"]["cases"]
+            .clone();
+        if cases[0]["state"] == "ended" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(cases[0]["state"], "ended", "{cases}");
+    let case_id = cases[0]["caseId"].as_str().unwrap().to_owned();
+    let c = call(
+        "kernable_GetCase",
+        json!({ "process": "shop.fulfilment", "caseId": case_id }),
+    )
+    .await["structuredContent"]
+        .clone();
+    assert_eq!(
+        (c["key"].as_str(), c["end"].as_str()),
+        (Some("o1"), Some("done")),
+        "{c}"
+    );
+    assert_eq!(
+        (
+            c["steps"][0]["step"].as_str(),
+            c["steps"][0]["outcome"].as_str()
+        ),
+        (Some("confirm"), Some("committed"))
+    );
+    assert_eq!(
+        call(
+            "kernable_GetCase",
+            json!({ "process": "shop.fulfilment", "caseId": "nope" })
+        )
+        .await["isError"],
+        true
+    );
+    app.stop();
+    running.await.unwrap().unwrap();
 }

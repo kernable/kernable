@@ -98,9 +98,10 @@ impl Tool {
         }
     }
 
-    /// An area the tool belongs to: it is offered only when the app names the area
-    /// ([`Mcp::area`]). The kit's tools have one each (`kit.groups`, ...), so they stay off until
-    /// an app asks for them.
+    /// The tool needs allowing: offered only when the app allows its area ([`Mcp::allow`]). For
+    /// tools that change who may do what (the kit's `kit.groups`, `kit.invitations`,
+    /// `kit.memberships`) or that no middleware would check. Without an area a tool is offered
+    /// as soon as MCP is on.
     pub fn area(mut self, area: impl Into<String>) -> Tool {
         self.area = Some(area.into());
         self
@@ -207,7 +208,8 @@ pub struct Mcp {
     authenticate: Option<Authenticate>,
     origins: Vec<String>,
     approvals: String,
-    areas: Vec<String>,
+    allow: Vec<String>,
+    checked: Option<bool>,
 }
 
 impl Default for Mcp {
@@ -224,7 +226,8 @@ impl Default for Mcp {
             authenticate: None,
             origins: Vec::new(),
             approvals: "mcp".into(),
-            areas: Vec::new(),
+            allow: Vec::new(),
+            checked: None,
         }
     }
 }
@@ -299,10 +302,21 @@ impl Mcp {
         self
     }
 
-    /// An area whose tools are offered too ([`Tool::area`]), e.g. the kit's: `kit.groups`,
-    /// `kit.invitations`, `kit.memberships`, `kit.directory`. Tools without an area always are.
-    pub fn area(mut self, area: impl Into<String>) -> Mcp {
-        self.areas.push(area.into());
+    /// Allows the tools of an area ([`Tool::area`]): the kit's writes that change who may do what
+    /// (`kit.groups`, `kit.invitations`, `kit.memberships`; `kit` for all), or `kernable` for the
+    /// event and process tools without a middleware on an open endpoint. Every other tool is
+    /// offered as soon as MCP is on.
+    pub fn allow(mut self, area: impl Into<String>) -> Mcp {
+        self.allow.push(area.into());
+        self
+    }
+
+    /// Whether a middleware checks every request per person (the kit's, or your own): the event
+    /// and process tools are then offered on any endpoint. Detected when one of the app's
+    /// listeners checks `*` or `kernable.*` (the kit does); say `true` when it runs in another
+    /// service.
+    pub fn checked(mut self, checked: bool) -> Mcp {
+        self.checked = Some(checked);
         self
     }
 
@@ -348,9 +362,19 @@ impl Mcp {
         &self.approvals
     }
 
-    /// The areas whose tools are offered.
-    pub(crate) fn areas(&self) -> &[String] {
-        &self.areas
+    /// The areas whose tools are allowed.
+    pub(crate) fn allowed(&self) -> &[String] {
+        &self.allow
+    }
+
+    /// Whether a middleware checks the requests, as set; `None`: detect it.
+    pub(crate) fn is_checked(&self) -> Option<bool> {
+        self.checked
+    }
+
+    /// Whether only this machine's users reach the endpoint: stdio, or a loopback address.
+    pub(crate) fn is_local(&self) -> bool {
+        self.stdio || matches!(self.host.as_str(), "127.0.0.1" | "::1" | "localhost")
     }
 }
 
@@ -386,9 +410,14 @@ fn valid_name(name: &str) -> bool {
 pub fn tools_of(
     domains: &[Domain],
     approvals: &str,
-    areas: &[String],
+    allow: &[String],
 ) -> Result<Vec<McpTool>, Error> {
-    let offered = |t: &Tool| t.area.as_ref().is_none_or(|a| areas.contains(a));
+    let covers = |name: &str, area: &str| area == name || area.starts_with(&format!("{name}."));
+    let offered = |t: &Tool| {
+        t.area
+            .as_ref()
+            .is_none_or(|a| allow.iter().any(|n| covers(n, a)))
+    };
     let mut tools = Vec::new();
     let mut approval = false;
     for d in domains {
@@ -1895,4 +1924,326 @@ async fn decide(
         submit = submit.tenant(tenant);
     }
     kernable.submit(submit).await
+}
+
+// --- The kernel's events and process cases ----------------------------------------------------
+
+const MAX_ROWS: usize = 200;
+
+fn limit_of(n: &Value) -> usize {
+    n.as_u64()
+        .filter(|n| *n > 0)
+        .map_or(50, |n| (n as usize).min(MAX_ROWS))
+}
+
+/// The ISO date of an argument (`2026-11-30` or `2026-11-30T08:00:00Z`) as ms since the epoch.
+fn time_arg(v: &Value) -> Option<i64> {
+    let s = v.as_str().filter(|s| !s.is_empty())?;
+    let (date, time) = s.split_once('T').unwrap_or((s, "00:00:00"));
+    let mut d = date.split('-').map(|p| p.parse::<i64>().ok());
+    let (y, m, day) = (d.next()??, d.next()??, d.next()??);
+    let time = time.trim_end_matches('Z');
+    let mut t = time.split(':');
+    let h: i64 = t.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+    let min: i64 = t.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+    let sec: f64 = t.next().and_then(|p| p.parse().ok()).unwrap_or(0.0);
+    // Days from the civil date (Howard Hinnant's algorithm).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400_000 + h * 3_600_000 + min * 60_000 + (sec * 1000.0) as i64)
+}
+
+#[derive(Default)]
+struct Index {
+    events: BTreeMap<u64, (String, Value, i64)>, // position -> (tenant, row, at ms)
+    by_aggregate: HashMap<String, Vec<u64>>,
+    by_tenant: HashMap<String, Vec<u64>>,
+    cases: HashMap<String, Vec<String>>,
+}
+
+/// The `kernable` read model: every event the app's key may read, in memory, with the vault's
+/// values left out (`null`, named in `redacted`), answering `GetEvents` (one aggregate's
+/// history), `FindEvents` (the tenant's events by type and time), `GetCase` and `ListCases`
+/// (process cases, from their events). Each query is a query like any other: the kernel puts it
+/// through the middleware, which decides per person (the kit: tenant, identity, permission;
+/// `GetEvents` carries the aggregate as its target, so relations apply). Its tools come with MCP;
+/// without a middleware they are offered only over stdio or on a loopback address unless allowed
+/// ([`Mcp::allow`]`("kernable")`). It rebuilds from the first event on every start. `area`: the
+/// tools' area, if they need allowing.
+pub fn events_domain(area: Option<&str>) -> Domain {
+    let d = domain("kernable");
+    let index: Arc<Mutex<Index>> = Arc::default();
+    let view = d.read_model("kernable-events").sealed();
+    let i = Arc::clone(&index);
+    view.on_raw("*", move |data: Value, evt, ctx| {
+        let i = Arc::clone(&i);
+        async move {
+            let aggregate_type = format!("{}.{}", evt.domain, evt.aggregate_type);
+            let mut row = json!({
+                "position": evt.position, "type": format!("{}.{}", evt.domain, evt.event_type),
+                "aggregateType": aggregate_type, "aggregateId": evt.aggregate_id, "data": data,
+            });
+            if !evt.redacted.is_empty() {
+                row["redacted"] = json!(evt.redacted);
+            }
+            row["at"] = json!(evt.created_at.to_string());
+            let by = ctx.request.sender_identity.clone();
+            row["by"] = if by.is_empty() {
+                Value::Null
+            } else {
+                json!(by)
+            };
+            let mut i = i.lock().unwrap();
+            i.events.insert(
+                evt.position,
+                (evt.tenant.clone(), row, evt.created_at.millis()),
+            );
+            i.by_aggregate
+                .entry(format!(
+                    "{}|{aggregate_type}|{}",
+                    evt.tenant, evt.aggregate_id
+                ))
+                .or_default()
+                .push(evt.position);
+            i.by_tenant
+                .entry(evt.tenant.clone())
+                .or_default()
+                .push(evt.position);
+            if evt.domain == "process" {
+                let ids = i
+                    .cases
+                    .entry(format!("{}|{}", evt.tenant, evt.aggregate_type))
+                    .or_default();
+                if !ids.contains(&evt.aggregate_id) {
+                    ids.push(evt.aggregate_id.clone());
+                }
+            }
+            Ok(())
+        }
+    });
+    let i = Arc::clone(&index);
+    view.query("GetEvents", move |q: Value, qry, _| {
+        let i = Arc::clone(&i);
+        async move {
+            let i = i.lock().unwrap();
+            let key = format!(
+                "{}|{}|{}",
+                qry.tenant,
+                q["aggregateType"].as_str().unwrap_or(""),
+                q["aggregateId"].as_str().unwrap_or("")
+            );
+            let after = q["after"].as_u64().unwrap_or(0);
+            let positions: Vec<u64> = i
+                .by_aggregate
+                .get(&key)
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|p| *p > after)
+                .collect();
+            let page: Vec<Value> = positions
+                .iter()
+                .take(limit_of(&q["limit"]))
+                .map(|p| i.events[p].1.clone())
+                .collect();
+            let mut out = json!({ "events": page });
+            if positions.len() > page.len() {
+                out["next"] = page.last().map_or(Value::Null, |r| r["position"].clone());
+            }
+            Ok(out)
+        }
+    });
+    let i = Arc::clone(&index);
+    view.query("FindEvents", move |q: Value, qry, _| {
+        let i = Arc::clone(&i);
+        async move {
+            let i = i.lock().unwrap();
+            let (since, until, limit) = (
+                time_arg(&q["since"]),
+                time_arg(&q["until"]),
+                limit_of(&q["limit"]),
+            );
+            let before = q["before"].as_u64();
+            let kind = q["type"].as_str().filter(|s| !s.is_empty());
+            let aggregate_type = q["aggregateType"].as_str().filter(|s| !s.is_empty());
+            let mut found: Vec<Value> = Vec::new();
+            let mut next = None;
+            for p in i.by_tenant.get(&qry.tenant).into_iter().flatten().rev() {
+                let (_, row, at) = &i.events[p];
+                if before.is_some_and(|b| *p >= b) {
+                    continue;
+                }
+                let ty = row["type"].as_str().unwrap_or("");
+                if let Some(k) = kind
+                    && !(k == ty || (k.ends_with(".*") && ty.starts_with(&k[..k.len() - 1])))
+                {
+                    continue;
+                }
+                if aggregate_type.is_some_and(|a| a != row["aggregateType"]) {
+                    continue;
+                }
+                if since.is_some_and(|s| *at < s) || until.is_some_and(|u| *at > u) {
+                    continue;
+                }
+                if found.len() == limit {
+                    next = found.last().map(|r| r["position"].clone());
+                    break;
+                }
+                found.push(row.clone());
+            }
+            let mut out = json!({ "events": found });
+            if let Some(n) = next {
+                out["next"] = n;
+            }
+            Ok(out)
+        }
+    });
+    fn case_of(i: &Index, tenant: &str, process: &str, case_id: &str) -> Option<Value> {
+        let positions = i
+            .by_aggregate
+            .get(&format!("{tenant}|process.{process}|{case_id}"))?;
+        let mut c = json!({
+            "process": process, "caseId": case_id, "key": "", "state": "running", "step": null,
+            "waitingUntil": null, "incident": null, "end": null, "startedAt": i.events[&positions[0]].1["at"],
+            "endedAt": null, "steps": [],
+        });
+        for p in positions {
+            let e = &i.events[p].1;
+            let data = &e["data"];
+            let text = |k: &str| data[k].as_str().unwrap_or("").to_owned();
+            match e["type"].as_str().unwrap_or("") {
+                "process.ProcessStarted" => c["key"] = json!(text("key")),
+                "process.StepReached" => {
+                    c["step"] = data["step"].clone();
+                    c["waitingUntil"] = Value::Null;
+                }
+                "process.TimerSet" => {
+                    c["waitingUntil"] = data["at"]
+                        .as_i64()
+                        .map_or(Value::Null, |at| json!(Timestamp(at).to_string()));
+                }
+                "process.StepCompleted" => {
+                    let step = json!({ "step": text("step"), "outcome": text("outcome"), "next": data["next"].clone(), "at": e["at"] });
+                    c["steps"].as_array_mut().unwrap().push(step);
+                }
+                "process.IncidentRaised" => {
+                    c["state"] = json!("incident");
+                    c["incident"] = json!({ "code": text("code"), "message": text("message") });
+                }
+                "process.IncidentResolved" => {
+                    c["state"] = json!("running");
+                    c["incident"] = Value::Null;
+                }
+                "process.CaseCancelled" => {
+                    c["state"] = json!("cancelled");
+                    c["end"] = data["end"].clone();
+                }
+                "process.ProcessEnded" => {
+                    if c["state"] != "cancelled" {
+                        c["state"] = json!("ended");
+                    }
+                    if data["end"].is_string() {
+                        c["end"] = data["end"].clone();
+                    }
+                    c["endedAt"] = e["at"].clone();
+                    c["step"] = Value::Null;
+                    c["waitingUntil"] = Value::Null;
+                }
+                _ => {}
+            }
+        }
+        Some(c)
+    }
+    let i = Arc::clone(&index);
+    view.query("GetCase", move |q: Value, qry, _| {
+        let i = Arc::clone(&i);
+        async move {
+            let (process, case_id) = (
+                q["process"].as_str().unwrap_or(""),
+                q["caseId"].as_str().unwrap_or(""),
+            );
+            let found = case_of(&i.lock().unwrap(), &qry.tenant, process, case_id);
+            found.ok_or_else(|| {
+                Rejected::new(format!("No case {case_id} of {process}"))
+                    .code("not_found")
+                    .into()
+            })
+        }
+    });
+    let i = Arc::clone(&index);
+    view.query("ListCases", move |q: Value, qry, _| {
+        let i = Arc::clone(&i);
+        async move {
+            let i = i.lock().unwrap();
+            let process = q["process"].as_str().unwrap_or("");
+            let mut found = Vec::new();
+            for id in i
+                .cases
+                .get(&format!("{}|{process}", qry.tenant))
+                .into_iter()
+                .flatten()
+                .rev()
+            {
+                let Some(mut c) = case_of(&i, &qry.tenant, process, id) else {
+                    continue;
+                };
+                if q["key"]
+                    .as_str()
+                    .is_some_and(|k| !k.is_empty() && c["key"] != k)
+                    || q["state"]
+                        .as_str()
+                        .is_some_and(|s| !s.is_empty() && c["state"] != s)
+                {
+                    continue;
+                }
+                c["steps"] = json!([]);
+                found.push(c);
+                if found.len() == limit_of(&q["limit"]) {
+                    break;
+                }
+            }
+            Ok(json!({ "cases": found }))
+        }
+    });
+
+    let qualified =
+        json!({ "type": "string", "description": "Qualified: domain.type, e.g. shop.order" });
+    let limit = json!({ "type": "integer", "minimum": 1, "maximum": MAX_ROWS, "description": format!("At most this many (default 50, at most {MAX_ROWS})") });
+    let process =
+        json!({ "type": "string", "description": "The process, qualified: shop.fulfilment" });
+    let tool = |description: &str, input: Value| {
+        let t = Tool::new(description).input(input);
+        match area {
+            Some(a) => t.area(a),
+            None => t,
+        }
+    };
+    d.query("GetEvents")
+        .target("@aggregateType", "aggregateId")
+        .tool(tool(
+            "The history of one aggregate (an order, a customer, ...): its events in order, when, and who sent the command behind each. Personal data is left out. Page on with after: next.",
+            json!({ "type": "object", "properties": { "aggregateType": qualified, "aggregateId": { "type": "string" },
+                    "after": { "type": "integer", "minimum": 0 }, "limit": limit }, "required": ["aggregateType", "aggregateId"], "additionalProperties": false }),
+        ));
+    d.query("FindEvents").tool(tool(
+        "Searches the tenant's events, newest first: by type (shop.OrderPlaced, or shop.* for a domain), by aggregate type, by time (ISO dates). Personal data is left out. Page on with before: next.",
+        json!({ "type": "object", "properties": { "type": { "type": "string" }, "aggregateType": qualified, "since": { "type": "string" },
+                "until": { "type": "string" }, "before": { "type": "integer", "minimum": 0 }, "limit": limit }, "additionalProperties": false }),
+    ));
+    d.query("GetCase").tool(tool(
+        "Where one business process case stands: its step, what it waits for (until when), an incident, the steps so far, and how it ended.",
+        json!({ "type": "object", "properties": { "process": process, "caseId": { "type": "string", "description": "The case's ID: o1#1" } },
+                "required": ["process", "caseId"], "additionalProperties": false }),
+    ));
+    d.query("ListCases").tool(tool(
+        "A business process's cases, newest first: by key (what a case is about, e.g. an order's ID) or state (running, incident, ended, cancelled).",
+        json!({ "type": "object", "properties": { "process": process, "key": { "type": "string" },
+                "state": { "enum": ["running", "incident", "ended", "cancelled"] }, "limit": limit },
+                "required": ["process"], "additionalProperties": false }),
+    ));
+    d
 }

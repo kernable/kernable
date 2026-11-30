@@ -88,7 +88,39 @@ func (c *Client) App(o AppOptions) (*App, error) {
 	domains := slices.Clone(o.Domains)
 	var server *MCPServer
 	if settings != nil {
-		tools, err := ToolsOf(domains, settings.Approvals, settings.Areas...)
+		// The kernel's events and process cases, as tools: checked per person when a middleware
+		// checks every request (the kit's checks *); without one, offered only where only the
+		// machine's own users reach the endpoint, unless allowed.
+		checked := false
+		if settings.Checked != nil {
+			checked = *settings.Checked
+		} else {
+			for _, d := range domains {
+				for _, l := range d.listeners {
+					for _, m := range l.middlewares {
+						for _, t := range m.options.Types {
+							checked = checked || t == "*" || t == "kernable.*" || strings.HasPrefix(t, "kernable.")
+						}
+					}
+				}
+			}
+		}
+		local := settings.Transport == "stdio" || slices.Contains([]string{"127.0.0.1", "::1", "localhost"}, settings.Host)
+		if !slices.ContainsFunc(domains, func(d *Domain) bool { return d.Name == "kernable" }) {
+			area := ""
+			if !checked && !local {
+				area = "kernable"
+			}
+			domains = append(domains, EventsDomain(area))
+		}
+		if !checked {
+			msg := "the event and process tools are offered without a middleware: whoever reaches this endpoint reads every event of the tenant"
+			if !local {
+				msg = `the event and process tools are off: no middleware checks them, and the endpoint is open to the network (Allow: "kernable" to offer them anyway)`
+			}
+			c.log.print(levelWarn, "mcp", msg)
+		}
+		tools, err := ToolsOf(domains, settings.Approvals, settings.Allow...)
 		if err != nil {
 			return nil, err
 		}

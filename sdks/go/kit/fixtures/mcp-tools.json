@@ -1,22 +1,19 @@
 {
-  "about": "The kit's MCP tools: commands and queries an AI agent may call for a person, described for the model. Every kit carries a copy beside its code and declares exactly these; its tests compare the copy with this file. `kind` says whether it is a command or a query; `aggregateIdField` is the input field with the aggregate's ID (else a new aggregate). Each has an area and is offered only when the app names that area (McpOptions.areas): kit.directory (read who and what is in the tenant), kit.groups, kit.invitations, kit.memberships. Never tools: sign-in, sessions, passwords, passkeys, second factors, API keys, SSO, accounts, tenants' lifecycle and owners.",
+  "about": "The kit's MCP tools: commands and queries an AI agent may call for a person, described for the model. Every kit carries a copy beside its code and declares exactly these; its tests compare the copy with this file. `kind` says whether it is a command or a query; `aggregateIdField` is the input field with the aggregate's ID (else a new aggregate). The reads have no area: they are offered as soon as an app with the kit switches MCP on. The writes that change who may do what have an area (kit.groups, kit.invitations, kit.memberships) and are offered only when the app allows it (McpOptions.allow; `kit` for all). Never tools: sign-in, sessions, passwords, passkeys, second factors, API keys, SSO, accounts, tenants' lifecycle and owners.",
   "tools": [
     {
       "type": "identity.ListIdentities",
       "kind": "query",
-      "area": "kit.directory",
       "description": "The tenant's identities (people and services): their IDs, names, status and memberships."
     },
     {
       "type": "group.ListGroups",
       "kind": "query",
-      "area": "kit.directory",
       "description": "The tenant's groups with their permissions; the owners group comes first."
     },
     {
       "type": "group.GetGroup",
       "kind": "query",
-      "area": "kit.directory",
       "description": "One group: its name, description and permissions.",
       "input": {
         "type": "object",
@@ -34,13 +31,11 @@
     {
       "type": "invitation.ListInvitations",
       "kind": "query",
-      "area": "kit.directory",
       "description": "The tenant's invitations: who is invited, to which groups, and how each stands."
     },
     {
       "type": "tenancy.GetTenant",
       "kind": "query",
-      "area": "kit.directory",
       "description": "The tenant: its name, slug and status.",
       "input": {
         "type": "object",
@@ -58,7 +53,6 @@
     {
       "type": "group.Explain",
       "kind": "query",
-      "area": "kit.directory",
       "description": "Whether an identity may send a request, and why: the steps of the decision. Ask it before proposing an action for someone.",
       "input": {
         "type": "object",

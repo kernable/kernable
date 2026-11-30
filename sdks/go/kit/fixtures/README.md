@@ -34,10 +34,11 @@ against the clock: past values are 500, future ones far ahead.
 ## MCP tools: `mcp-tools.json`
 
 The commands and queries the kit offers AI agents as MCP tools, each with its `kind` (`command`
-or `query`), its `area` (`kit.directory`, `kit.groups`, `kit.invitations`, `kit.memberships`),
-the description and input schema the model sees, `aggregateIdField` (the input field naming the
-aggregate; without it a command starts a new one) and `destructive`. Every kit carries a copy beside
-its code and declares exactly these tools from it, all of them off until an app names their area
-(`McpOptions.areas`). Its tests check that the copy is this file and that the declared tools are
-these. Sign-in, sessions, passwords, passkeys, second factors, API keys, SSO, accounts, tenants'
-lifecycle and owners are never tools.
+or `query`), the description and input schema the model sees, `aggregateIdField` (the input field
+naming the aggregate; without it a command starts a new one) and `destructive`. The reads have no
+area: an app with the kit offers them as soon as it switches MCP on. The writes that change who may
+do what have an `area` (`kit.groups`, `kit.invitations`, `kit.memberships`) and are offered only
+when the app allows it (`McpOptions.allow`, `kit` for all). Every kit carries a copy beside its code
+and declares exactly these tools from it; its tests check that the copy is this file and that the
+declared tools are these. Sign-in, sessions, passwords, passkeys, second factors, API keys, SSO,
+accounts, tenants' lifecycle and owners are never tools.

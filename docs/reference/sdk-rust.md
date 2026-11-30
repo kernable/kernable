@@ -376,7 +376,7 @@ is about order `o-17`). Clients that ask these queries by name need the domain:
 
 The aggregate a query is about, as its type declares it: `QuerySchema::target`.
 
-- `aggregate_type: String`: `order` (of the query's domain) or qualified: `shop.order`.
+- `aggregate_type: String`: `order` (of the query's domain) or qualified: `shop.order`; `@<field>` for a query about aggregates of any type, whose data's field holds the type, qualified.
 - `field: String`: The field of the query's data that holds the aggregate's ID, as on the wire: `orderId`.
 
 ### NewEvent
@@ -663,7 +663,8 @@ A query handler returns its answer (any `Serialize`) or a `Rejected` as a `BoxEr
 - `fn domain(&self) -> &Domain`: The domain the listener belongs to: types without a domain are its.
 - `fn order(&self, order: i32) -> Listener`: Listeners with a lower order process each event first; equal orders run in parallel. Defaults: 0 for read models, 10 for reactors. Negative orders are reserved for kernable's kits (a grant of `reserved_order`).
 - `fn start(&self, position: u64) -> Listener`: Position to start after on the first connect: 0 rebuilds from the beginning (default for read models). Reactors resume after the last acknowledged event unless given one, and a new one starts at the newest event, so it never reacts to what happened before it existed. Reconnects always resume after the last handled event.
-- `fn live(&self) -> Listener`: Not registered with the kernel: no stored position, always starts at the newest event, nobody waits for it, and it is forgotten when it disconnects. For reactions that only matter while the process runs, e.g. pushing to connected browsers. Make it live before running it. Panics if the listener is a middleware: a live listener cannot be one.
+- `fn sealed(&self) -> Listener`: Not registered with the kernel: no stored position, always starts at the newest event, nobody waits for it, and it is forgotten when it disconnects. For reactions that only matter while the process runs, e.g. pushing to connected browsers. Make it live before running it. Panics if the listener is a middleware: a live listener cannot be one. Never gets the vault's values, even with `vault_read`: vault fields are `null` and named in `StoredEventMeta::redacted` (for indexes that must not hold personal data).
+- `fn live(&self) -> Listener`
 - `fn instance(&self, id: &str) -> Listener`: Runs this process's listener as the instance `id` of a group under the listener's name, e.g. one per node of a pair: 1 to 128 letters, digits, `-`, `_` and `.`. Default: `KERNABLE_INSTANCE`, which `kernable node` sets; without either, the name has one connection. Read models are replicated: every instance gets every event and answers queries. Reactors are single (see `Listener::single`).
 - `fn single(&self, single: bool) -> Listener`: Whether the instances take turns (default for reactors): one gets events, the others wait and the first of them takes over when it leaves, so a side effect happens once. `false` (default for read models): every instance gets every event, from its own position; such a listener cannot park events. Live listeners are never single.
 - `fn reconnect(&self, delay: Duration) -> Listener`: Delay before reconnecting after the stream drops or a handler fails (default 1 s); twice as long after each further failed attempt, at most 30 s.
@@ -946,7 +947,7 @@ A command or query offered to AI agents as an MCP tool, declared on the domain:
 what is declared is offered. Built with methods that each return the changed tool.
 
 - `fn new(description: impl Into<String>) -> Tool`: A tool with what it does, for the model: when to use it, what it changes.
-- `fn area(self, area: impl Into<String>) -> Tool`: An area the tool belongs to: it is offered only when the app names the area (`Mcp::area`). The kit's tools have one each (`kit.groups`, ...), so they stay off until an app asks for them.
+- `fn area(self, area: impl Into<String>) -> Tool`: The tool needs allowing: offered only when the app allows its area (`Mcp::allow`). For tools that change who may do what (the kit's `kit.groups`, `kit.invitations`, `kit.memberships`) or that no middleware would check. Without an area a tool is offered as soon as MCP is on.
 - `fn title(self, title: impl Into<String>) -> Tool`: A short name for people (clients show it).
 - `fn name(self, name: impl Into<String>) -> Tool`: The tool's name; default `<domain>_<type>` (`shop_Place`). Letters, digits, `_` and `-`, up to 64.
 - `fn input(self, schema: Value) -> Tool`: The input as a JSON Schema of an object (default: no input). The SDK checks a call against it before anything is sent: `type`, `properties`, `required`, `additionalProperties`, `enum`, `const`, `minimum`, `maximum`, `minLength`, `maxLength`, `pattern` (a few forms: `^…$` of literal characters and classes), `items`, `minItems`, `maxItems`; other keywords are passed on to the model but not checked.
@@ -983,7 +984,8 @@ overrides it, the transport, host and port: `off`, `on`, `stdio`, `http`, `http:
 - `fn context(self, context: RequestContext) -> Mcp`: The request context of every call: with stdio, the person the agent works for.
 - `fn authenticate(self, f: impl Fn(&McpRequest) -> Option<RequestContext> + Send + Sync + 'static) -> Mcp`: HTTP: who the person is, from the request (its `authorization` header, say): their request context, merged over `Mcp::context`; `None` refuses the request (401).
 - `fn origin(self, origin: impl Into<String>) -> Mcp`: HTTP: a browser origin allowed to call; a request with any other `origin` is refused.
-- `fn area(self, area: impl Into<String>) -> Mcp`: An area whose tools are offered too (`Tool::area`), e.g. the kit's: `kit.groups`, `kit.invitations`, `kit.memberships`, `kit.directory`. Tools without an area always are.
+- `fn allow(self, area: impl Into<String>) -> Mcp`: Allows the tools of an area (`Tool::area`): the kit's writes that change who may do what (`kit.groups`, `kit.invitations`, `kit.memberships`; `kit` for all), or `kernable` for the event and process tools without a middleware on an open endpoint. Every other tool is offered as soon as MCP is on.
+- `fn checked(self, checked: bool) -> Mcp`: Whether a middleware checks every request per person (the kit's, or your own): the event and process tools are then offered on any endpoint. Detected when one of the app's listeners checks `*` or `kernable.*` (the kit does); say `true` when it runs in another service.
 - `fn approvals(self, domain: impl Into<String>) -> Mcp`: The domain of the approvals (`Tool::approval`), default `mcp`.
 - `fn settings(&self, env: Option<&str>) -> Result<Option<Mcp>, Error>`: These options with `env` (`KERNABLE_MCP`) applied: `None` when MCP is off.
 
@@ -1005,7 +1007,7 @@ A tool as offered: its MCP description and what it runs.
 
 ### tools_of()
 
-`fn tools_of(domains: &[Domain], approvals: &str, areas: &[String]) -> Result<Vec<McpTool>, Error>`
+`fn tools_of(domains: &[Domain], approvals: &str, allow: &[String]) -> Result<Vec<McpTool>, Error>`
 
 The tools the domains declare, checked: unique names, a known aggregate for each command.
 The approvals' domain is left out; it adds the `mcp_approval` tool when a tool asks for
@@ -1061,3 +1063,17 @@ Who decides a held tool call (`approve`, `decline`) and where: the person (their
 - `fn note(self, note: impl Into<String>) -> ApprovalOptions`: A note for the record and the model.
 - `fn domain(self, domain: impl Into<String>) -> ApprovalOptions`: The approvals' domain, if not `mcp`.
 - `fn tenant(self, tenant: impl Into<String>) -> ApprovalOptions`: The approval's tenant, if not the connection's.
+
+### events_domain()
+
+`fn events_domain(area: Option<&str>) -> Domain`
+
+The `kernable` read model: every event the app's key may read, in memory, with the vault's
+values left out (`null`, named in `redacted`), answering `GetEvents` (one aggregate's
+history), `FindEvents` (the tenant's events by type and time), `GetCase` and `ListCases`
+(process cases, from their events). Each query is a query like any other: the kernel puts it
+through the middleware, which decides per person (the kit: tenant, identity, permission;
+`GetEvents` carries the aggregate as its target, so relations apply). Its tools come with MCP;
+without a middleware they are offered only over stdio or on a loopback address unless allowed
+(`Mcp::allow``("kernable")`). It rebuilds from the first event on every start. `area`: the
+tools' area, if they need allowing.

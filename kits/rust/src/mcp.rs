@@ -1,6 +1,7 @@
 //! The kit's MCP tools (`mcp_tools.json`, a copy of kits/fixtures/mcp-tools.json): what an AI
-//! agent may call for a person, each in an area that is off until the app names it
-//! (`Mcp::new().area("kit.groups")`). Sign-in, passwords, keys and the like are never tools.
+//! agent may call for a person: the reads as soon as the app switches MCP on, the writes that
+//! change who may do what once allowed (`Mcp::new().allow("kit.groups")`). Sign-in, passwords,
+//! keys and the like are never tools.
 
 use kernable::{Domain, Tool};
 use serde_json::Value;
@@ -14,7 +15,7 @@ pub fn kit_tools() -> Vec<Value> {
     file["tools"].as_array().cloned().unwrap_or_default()
 }
 
-/// Declares the kit's tools on its domains (each off until an app names its area).
+/// Declares the kit's tools on its domains (the writes only offered once allowed).
 pub fn declare_kit_tools(domains: &[Domain]) {
     for t in kit_tools() {
         let text = |k: &str| t[k].as_str().unwrap_or("").to_owned();
@@ -23,7 +24,11 @@ pub fn declare_kit_tools(domains: &[Domain]) {
         let Some(domain) = domains.iter().find(|d| d.name() == name) else {
             panic!("the kit's tool {qualified}: no domain {name}");
         };
-        let mut tool = Tool::new(text("description")).area(text("area"));
+        let mut tool = Tool::new(text("description"));
+        // The writes that change who may do what need allowing; the reads have no area.
+        if let Some(area) = t.get("area").and_then(Value::as_str) {
+            tool = tool.area(area);
+        }
         if let Some(input) = t.get("input").filter(|i| i.is_object()) {
             tool = tool.input(input.clone());
         }

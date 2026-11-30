@@ -892,6 +892,7 @@ const push = shopDomain.reactor("push", { live: true });
 Options of one event handler: the third argument of `Listener.on`.
 
 - `raw?: boolean`: Get events as stored, without upcasting, whatever their schema (for archives and exports). By default a listener stops at an event whose schema it does not know.
+- `vault?: boolean`: `false`: never get the vault's values, even with `vault_read`: vault fields are `null` and listed in `redacted` (for indexes that must not hold personal data).
 
 ### MiddlewareContext
 
@@ -934,7 +935,7 @@ carts
 - `readonly domain: Domain`: The domain the listener is defined on: its unqualified types are of this domain.
 - `readonly name: string`: The listener's name, unique per tenant; the kernel tracks its position under it.
 - `readonly options: ListenerOptions`: The options it was defined with, including the defaults of `readModel` or `reactor`.
-- `readonly handlers = new Map<string, { handler: EventHandler; raw: boolean }>()`: Event handlers per qualified event type or domain (`domain.*`).
+- `readonly handlers = new Map<string, { handler: EventHandler; raw: boolean; sealed?: boolean }>()`: Event handlers per qualified event type or domain (`domain.*`).
 - `readonly queries = new Map<string, QueryHandler>()`: Query handlers per qualified query type.
 - `readonly middlewares = new Map<"before" | "after", { options: MiddlewareOptions; handler: MiddlewareHandler }>()`: The middleware handlers and their qualified types, before and after requests.
 - `readonly domains = new Map<string, Domain>()`: The domains whose event schemas upcast events, by name: the own domain and those it `use`s.
@@ -1139,7 +1140,7 @@ shop.command("Order").tool({
 - `aggregateId?: string | ((input: D) => string)`: Commands: which aggregate: the input field that holds its ID, or a function of the input. Default: the input's `id`, if the schema has one; else a new aggregate whose ID comes from the command's ID, so a retried call reaches the same one.
 - `approval?: (input: D) => boolean | string | undefined | null`: Commands: when a person must approve the call first. Return a reason (or `true`) to hold it: the tool answers "needs approval" with an ID, the model can ask how it stands (`mcp_approval`), and the command runs once a person approves it in your application (`approve`). Return `false` (or nothing) to run it at once. It decides before the command runs: hold only what a person may allow, and leave what the command refuses anyway (an amount over every limit) to run at once, so the model hears the refusal right away.
 - `destructive?: boolean`: Commands: the tool may destroy or overwrite something (a hint for clients, default false).
-- `area?: string`: An area the tool belongs to: it is offered only when the app names the area in `McpOptions.areas`. The kit's tools have one each (`kit.groups`, ...), so they stay off until an app asks for them.
+- `area?: string`: The tool needs allowing: offered only when the app allows its area (`McpOptions.allow`). For tools that change who may do what (the kit's `kit.groups`, `kit.invitations`, `kit.memberships`) or that no middleware would check. Without an area a tool is offered as soon as MCP is on.
 
 ### QueryTarget
 
@@ -1147,6 +1148,7 @@ The aggregate a query is about: its type, and the field of the query's data with
 
 - `aggregateType: string`: `order` (the query's domain) or qualified: `shop.order`.
 - `field: string`: The field of the query's data that holds the aggregate's ID: `id`.
+- `typeField?: string`: The field of the query's data that holds the aggregate's type, qualified (`shop.order`), for a query about aggregates of any type; `aggregateType` is then ignored.
 
 ### EventClass
 
@@ -1463,7 +1465,8 @@ recorded in its context's `attributes` (`mcp.client`, `mcp.tool`), the person in
 - `authenticate?: (req: IncomingMessage) => RequestContext | undefined | null | Promise<RequestContext | undefined | null>`: HTTP: who the person is, from the request (its `Authorization` header, say): their request context, merged over `context`. Return nothing or throw to refuse the request (401). Without it, every HTTP request runs with `context` alone.
 - `origins?: string[]`: HTTP: browser origins allowed to call (the `Origin` header); requests from any other are refused. Default: none.
 - `approvals?: string`: The domain of the approvals (`ToolOptions.approval`), default `mcp`.
-- `areas?: string[]`: The areas whose tools are offered too (`ToolOptions.area`), e.g. the kit's: `kit.groups`, `kit.invitations`, `kit.memberships`, `kit.directory`. Tools without an area are always offered.
+- `allow?: string[]`: Tools that need allowing (`ToolOptions.area`), allowed by their area: the kit's writes that change who may do what (`kit.groups`, `kit.invitations`, `kit.memberships`; `kit` for all of them), or `kernable` for the event and process tools without a middleware on an open endpoint. Every other tool is offered as soon as MCP is on.
+- `checked?: boolean`: A middleware checks every request per person (the kit's, or your own): the event and process tools are then offered on any endpoint. Detected when one of the app's listeners checks `*` or `kernable.*` (the kit does); say `true` when the middleware runs in another service.
 
 ### McpSettings
 
@@ -1500,7 +1503,7 @@ A tool as offered: its MCP description and what it runs.
 
 ### toolsOf()
 
-`export function toolsOf(domains: Domain[], approvals = "mcp", areas: string[] = []): McpTool[]`
+`export function toolsOf(domains: Domain[], approvals = "mcp", allow: string[] = []): McpTool[]`
 
 The tools the domains declare, checked: unique names, a known aggregate for each command.
 
@@ -1567,3 +1570,46 @@ recording the approval (rejected `decided` if it was decided already).
 `export function decline(kernable: Kernable, id: string, options: { note?: string; context?: RequestContext; domain?: string; tenant?: string } = {}): Promise<Outcome>`
 
 A person declines a held tool call: it never runs. See `approve`.
+
+### EventRow
+
+An event as the `kernable` read model answers it: its vault fields `null`, named in `redacted`.
+
+- `position: number`
+- `type: string`
+- `aggregateType: string`
+- `aggregateId: string`
+- `data: unknown`
+- `redacted?: string[]`
+- `at: string`
+- `by: string | null`: Who sent the command that caused it (`senderIdentity`), if anyone.
+
+### CaseRow
+
+A process case as `GetCase` and `ListCases` answer it, from its events.
+
+- `process: string`
+- `caseId: string`
+- `key: string`
+- `state: "running" | "incident" | "ended" | "cancelled"`
+- `step: string | null`
+- `waitingUntil: string | null`
+- `incident: { code: string; message: string } | null`
+- `end: string | null`
+- `startedAt: string`
+- `endedAt: string | null`
+- `steps: { step: string; outcome: string; next: string | null; at: string }[]`
+
+### eventsDomain()
+
+`export function eventsDomain(area?: string): Domain`
+
+The `kernable` read model: every event the app's key may read, in memory, with the vault's
+values left out (`null`, named in `redacted`), answering `GetEvents` (one aggregate's history),
+`FindEvents` (the tenant's events by type and time), `GetCase` and `ListCases` (process cases,
+from their events). Each query is a query like any other: the kernel puts it through the
+middleware, which decides per person (the kit: tenant, identity, permission; `GetEvents`
+carries the aggregate as its target, so relations apply). Its tools come with MCP
+(`AppOptions.mcp`); without a middleware they are offered only over stdio or on a loopback
+address unless allowed (`allow: ["kernable"]`). It rebuilds from the first event on every
+start.

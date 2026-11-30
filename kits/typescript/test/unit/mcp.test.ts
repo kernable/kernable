@@ -10,24 +10,25 @@ import { toolsOf } from "@kernable/sdk";
 import { kitDomains } from "../../src/kit.ts";
 import { KIT_TOOLS } from "../../src/mcp.ts";
 
-const AREAS = ["kit.directory", "kit.groups", "kit.invitations", "kit.memberships"];
-
 test("the kit's copy of mcp-tools.json is the shared fixture", () => {
   const shared = new URL("../../../fixtures/mcp-tools.json", import.meta.url);
   assert.equal(readFileSync(new URL("../../src/mcp-tools.json", import.meta.url), "utf8"), readFileSync(shared, "utf8"));
 });
 
-test("the kit offers no tool until an app names its area, then exactly the file's", () => {
+test("the kit offers its reads with MCP on, its writes once allowed, exactly the file's", () => {
   const domains = kitDomains();
-  assert.deepEqual(toolsOf(domains), []);
-  const tools = toolsOf(domains, "mcp", AREAS);
+  const reads = KIT_TOOLS.filter((t) => !t.area).map((t) => t.type).sort();
+  assert.deepEqual(toolsOf(domains).map((t) => `${t.domain}.${t.type}`).sort(), reads);
+  const tools = toolsOf(domains, "mcp", ["kit"]);
   assert.deepEqual(tools.map((t) => `${t.domain}.${t.type}`).sort(), KIT_TOOLS.map((t) => t.type).sort());
   for (const t of tools) {
     const declared = KIT_TOOLS.find((k) => k.type === `${t.domain}.${t.type}`)!;
     assert.equal(t.kind, declared.kind, t.name);
     assert.equal(t.description, declared.description);
   }
-  assert.deepEqual(toolsOf(domains, "mcp", ["kit.groups"]).map((t) => t.name).sort(), ["group_CreateGroup", "group_SetPermissions", "group_UpdateGroup"]);
+  const groups = toolsOf(domains, "mcp", ["kit.groups"]).filter((t) => t.def.area).map((t) => t.name).sort();
+  assert.deepEqual(groups, ["group_CreateGroup", "group_SetPermissions", "group_UpdateGroup"]);
+  assert.ok(KIT_TOOLS.filter((t) => t.kind === "command").every((t) => t.area), "every write needs allowing");
 });
 
 test("no sign-in, secret, key or owner is ever a tool", () => {

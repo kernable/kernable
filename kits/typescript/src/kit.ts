@@ -32,7 +32,7 @@ export function kitDomains(): Domain[] {
   return [tenancyDomain, accountDomain, identityDomain, groupDomain, invitationDomain];
 }
 
-// The kit's MCP tools, each off until an app names its area (`mcp: { areas: ["kit.groups"] }`).
+// The kit's MCP tools: the reads with MCP on, the writes once allowed (`mcp: { allow: ["kit.groups"] }`).
 declareKitTools([tenancyDomain, accountDomain, identityDomain, groupDomain, invitationDomain]);
 
 /** The kit's domains for `kernable.use(...)`, so clients seal the vault fields before signing. */

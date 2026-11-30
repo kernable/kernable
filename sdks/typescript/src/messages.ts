@@ -175,9 +175,10 @@ export interface ToolOptions<D = any> {
   /** Commands: the tool may destroy or overwrite something (a hint for clients, default false). */
   destructive?: boolean;
   /**
-   * An area the tool belongs to: it is offered only when the app names the area in
-   * `McpOptions.areas`. The kit's tools have one each (`kit.groups`, ...), so they stay off until
-   * an app asks for them.
+   * The tool needs allowing: offered only when the app allows its area (`McpOptions.allow`).
+   * For tools that change who may do what (the kit's `kit.groups`, `kit.invitations`,
+   * `kit.memberships`) or that no middleware would check. Without an area a tool is offered as
+   * soon as MCP is on.
    */
   area?: string;
 }
@@ -188,6 +189,11 @@ export interface QueryTarget {
   aggregateType: string;
   /** The field of the query's data that holds the aggregate's ID: `id`. */
   field: string;
+  /**
+   * The field of the query's data that holds the aggregate's type, qualified (`shop.order`), for a
+   * query about aggregates of any type; `aggregateType` is then ignored.
+   */
+  typeField?: string;
 }
 
 /** A message class, by its instances' type (its constructor is protected: create with `.new`). */

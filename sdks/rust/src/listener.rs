@@ -362,6 +362,8 @@ struct Settings {
     instance: Option<String>,
     /// Whether the instances take turns; see [`Listener::single`].
     single: bool,
+    /// Never the vault's values; see [`Listener::sealed`].
+    sealed: bool,
 }
 
 struct ListenerInner {
@@ -458,6 +460,7 @@ impl Listener {
                     park_after,
                     instance: None,
                     single,
+                    sealed: false,
                 }),
                 handlers: RwLock::default(),
                 event_types: RwLock::default(),
@@ -536,6 +539,13 @@ impl Listener {
     /// # Panics
     ///
     /// If the listener is a middleware: a live listener cannot be one.
+    /// Never gets the vault's values, even with `vault_read`: vault fields are `null` and named
+    /// in [`StoredEventMeta::redacted`] (for indexes that must not hold personal data).
+    pub fn sealed(&self) -> Listener {
+        self.inner.settings.lock().unwrap().sealed = true;
+        self.clone()
+    }
+
     pub fn live(&self) -> Listener {
         assert!(
             !self.is_middleware(),
@@ -744,9 +754,14 @@ impl Listener {
         F: Fn(D, StoredEventMeta, ListenerContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<(), BoxError>> + Send + 'static,
     {
-        let Some(event_type) = self.qualify(event_type, true) else {
+        // `*`: every event the key may read.
+        let Some(event_type) = (if event_type == "*" {
+            Some("*".to_owned())
+        } else {
+            self.qualify(event_type, true)
+        }) else {
             panic!(
-                "listen to a type (Type or domain.Type) or a domain (domain.*), not {event_type:?}"
+                "listen to a type (Type or domain.Type), a domain (domain.*) or every event (*), not {event_type:?}"
             );
         };
         let handler = Arc::new(handler);
@@ -1249,7 +1264,12 @@ impl ListenerHandle {
             name: def.name.clone(),
             key_id: client.key_id.clone(),
             order,
-            event_types: event_types.clone(),
+            // `*`: every event the key may read (an empty list asks for all of them).
+            event_types: if event_types.iter().any(|t| t == "*") {
+                Vec::new()
+            } else {
+                event_types.clone()
+            },
             from_position: start,
             query_types: query_types.clone(),
             middlewares,
@@ -1540,11 +1560,13 @@ impl ListenerHandle {
                 handlers
                     .get(&format!("{}.{}", e.domain, e.event_type))
                     .or_else(|| handlers.get(&format!("{}.*", e.domain)))
+                    .or_else(|| handlers.get("*"))
                     .cloned()
             };
             if let Some((handler, raw)) = entry {
                 let erasing = !e.erases.is_empty();
-                let mut event = StoredEvent::from_wire(e, &batch.vault);
+                let sealed = def.settings.lock().unwrap().sealed;
+                let mut event = StoredEvent::from_wire(e, if sealed { &[] } else { &batch.vault });
                 if !raw {
                     let known = def.domains.read().unwrap().get(&event.domain).cloned();
                     let reads = known_schema(known.as_ref(), &event.event_type);

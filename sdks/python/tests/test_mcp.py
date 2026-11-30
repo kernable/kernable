@@ -119,7 +119,8 @@ class McpTest(unittest.TestCase):
             return body["result"]
 
         tools = rpc(url, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, {**auth, "mcp-session-id": session})[2]["result"]["tools"]
-        self.assertEqual([t["name"] for t in tools], ["shop_Place", "shop_ListOrders", "mcp_approval"])
+        self.assertEqual([t["name"] for t in tools], ["shop_Place", "shop_ListOrders", "kernable_GetEvents", "kernable_FindEvents",
+                                                      "kernable_GetCase", "kernable_ListCases", "mcp_approval"])
 
         # Within the limit: placed at once, with its events; the person and the client recorded.
         placed = call("shop_Place", {"sku": "steel-4mm", "qty": 20, "euros": 750, "request_id": "r1"})
@@ -168,6 +169,57 @@ class McpTest(unittest.TestCase):
         self.assertEqual(call("mcp_approval", {"approval_id": other})["structuredContent"]["state"], "declined")
         self.assertEqual(len(call("shop_ListOrders", {})["structuredContent"]["orders"]), 2)
         self.assertTrue(call("mcp_approval", {"approval_id": "a-none"})["isError"])
+
+    def test_the_kernels_events_and_process_cases_as_tools_vault_fields_left_out(self):
+        kernel = TestKernel(["shop.*", "mcp.*"], grants=["process=shop.*"])
+        kernel.start()
+        self.addCleanup(kernel.dispose)
+        k = Kernable(kernel.url, kernel.app_key)
+        self.addCleanup(k.close)
+        shop = domain("shop")
+        shop.event("CustomerRegistered", 1).personal(["email"], lambda d, id: id)
+        shop.aggregate("customer", {}).command("Register", lambda s, data: [{"type": "CustomerRegistered", "data": data}])
+        order = shop.aggregate("order", {})
+        order.command("Place", lambda s, data: [{"type": "OrderPlaced", "data": data}])
+        order.command("Confirm", lambda s, data: [{"type": "OrderConfirmed"}])
+        (shop.process("fulfilment")
+         .start("shop.OrderPlaced", key="aggregate_id", data={"order_id": "aggregate_id"})
+         .command("confirm", "shop.order.Confirm", aggregate="case.order_id")
+         .end("done"))
+        port = free_port()
+        app = k.app(service="shop", domains=[shop], mcp=Mcp(enabled=True, port=port, context=RequestContext(sender_identity="ann")))
+        threading.Thread(target=app.run, daemon=True).start()
+        self.addCleanup(app.stop)
+        self.assertTrue(app.ready.wait(10))
+        url = f"http://127.0.0.1:{port}/mcp"
+
+        def call(name, args):
+            return rpc(url, {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}})[2]["result"]
+
+        ann = RequestContext(sender_identity="ann")
+        k.submit("shop", "customer", "c1", "Register", {"email": "ann@example.com"}, context=ann)
+        k.submit("shop", "order", "o1", "Place", {"customerId": "c1"}, context=ann)
+        history = {"events": []}
+        for _ in range(100):
+            history = call("kernable_GetEvents", {"aggregateType": "shop.order", "aggregateId": "o1"})["structuredContent"]
+            if len(history["events"]) >= 2:
+                break
+            time.sleep(0.05)
+        self.assertEqual([e["type"] for e in history["events"]], ["shop.OrderPlaced", "shop.OrderConfirmed"])
+        self.assertEqual(history["events"][0]["by"], "ann")
+        found = call("kernable_FindEvents", {"type": "shop.CustomerRegistered"})["structuredContent"]["events"]
+        self.assertEqual((found[0]["data"], found[0]["redacted"]), ({"email": None}, ["email"]), "personal data never reaches the model")
+        self.assertEqual(len(call("kernable_FindEvents", {"type": "shop.*", "limit": 1})["structuredContent"]["events"]), 1)
+        cases = []
+        for _ in range(100):
+            cases = call("kernable_ListCases", {"process": "shop.fulfilment", "key": "o1"})["structuredContent"]["cases"]
+            if cases and cases[0]["state"] == "ended":
+                break
+            time.sleep(0.05)
+        self.assertEqual(cases[0]["state"], "ended", cases)
+        c = call("kernable_GetCase", {"process": "shop.fulfilment", "caseId": cases[0]["caseId"]})["structuredContent"]
+        self.assertEqual((c["key"], c["end"], [f"{s['step']}:{s['outcome']}" for s in c["steps"]]), ("o1", "done", ["confirm:committed"]))
+        self.assertTrue(call("kernable_GetCase", {"process": "shop.fulfilment", "caseId": "nope"})["isError"])
 
     def test_over_stdio_the_agent_starts_the_app_talks_json_lines_and_the_app_ends_with_its_input(self):
         kernel = TestKernel(["notes.*"])

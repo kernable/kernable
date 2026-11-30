@@ -220,6 +220,31 @@ CancelOutcome is what came of Client.Cancel.
 - `Code string`: Not cancelled: too_late (due, running or done already), not_found, or a middleware's code.
 - `Message string`
 
+### CaseRow
+
+CaseRow is a process case as GetCase and ListCases answer it, from its events.
+
+- `Process string`
+- `CaseID string`
+- `Key string`
+- `State string`
+- `Step *string`
+- `WaitingUntil *string`
+- `Incident *Incident`
+- `End *string`
+- `StartedAt string`
+- `EndedAt *string`
+- `Steps []CaseStep`
+
+### CaseStep
+
+CaseStep is a step a case completed.
+
+- `Step string`
+- `Outcome string`
+- `Next *string`
+- `At string`
+
 ### Check
 
 Check is a request a middleware checks: a command or query, before the kernel accepts or
@@ -388,6 +413,7 @@ a programming error (a malformed name, a type defined twice), as regexp.MustComp
 - `Name string`: The domain's name: shop.
 
 - `func ApprovalsDomain(name string) *Domain`: ApprovalsDomain is the approvals of an app's MCP tools (ToolOptions.Approval), as a domain of their own (default mcp): the aggregate approval (Request, Approve, Decline, Finish), the read model &lt;name&gt;-approvals (GetApproval {id}, ListApprovals {state}) and the reactor &lt;name&gt;-runner, which carries out an approved command (with its own command ID, so once) and records how it went. Client.App adds it when a tool asks for approval. The held command's data is kept in the vault and erased once it is carried out or declined: the command itself then holds it. Your middleware decides who may approve (&lt;name&gt;.Approve).
+- `func EventsDomain(area string) *Domain`: EventsDomain is the kernable read model: every event the app's key may read, in memory, with the vault's values left out (null, named in Redacted), answering GetEvents (one aggregate's history), FindEvents (the tenant's events by type and time), GetCase and ListCases (process cases, from their events). Each query is a query like any other: the kernel puts it through the middleware, which decides per person (the kit: tenant, identity, permission; GetEvents carries the aggregate as its target, so relations apply). Its tools come with MCP; without a middleware they are offered only over stdio or on a loopback address unless allowed (Allow: kernable). It rebuilds from the first event on every start. area: the tools' area ("" for none).
 - `func NewDomain(name string) *Domain`: NewDomain creates a domain named name: a letter, then letters, digits, `_` or `-`. Processes that share a domain (a worker and a read model in another process) each create it with the same name and the same Event and Command declarations.
 - `func (d *Domain) Command(commandType string) *CommandSchema`: Command declares which fields of commandType commands (unqualified) the vault keeps, and whether it is an MCP tool (Tool). Only needed for commands with such fields or a tool. Declared already, it returns that declaration.
 - `func (d *Domain) Event(eventType string, schema int) *EventSchema`: Event declares the payload format of eventType events (unqualified): this domain writes them at version schema (from 1), with an Upcast per older version, and may keep fields in the vault (Personal) or erase a subject (Erases). Types not declared are at version 1.
@@ -408,6 +434,20 @@ kernel stores the event, so a snapshot and a replay compute the same state.
 - `AggregateType string`: The aggregate type, unqualified: cart.
 - `AggregateID string`
 - `CommandID string`: The command that produced the event.
+
+### EventRow
+
+EventRow is an event as the kernable read model answers it: its vault fields null, named in
+Redacted.
+
+- `Position uint64`
+- `Type string`
+- `AggregateType string`
+- `AggregateID string`
+- `Data json.RawMessage`
+- `Redacted []string`
+- `At string`
+- `By *string`: Who sent the command that caused it (SenderIdentity), if anyone.
 
 ### EventSchema
 
@@ -454,6 +494,7 @@ of EventMeta and its request context as known.
 HandlerOption is an option of one event handler.
 
 - `func Raw() HandlerOption`: Raw gets events as stored, without upcasting, whatever their schema (for archives and exports).
+- `func Sealed() HandlerOption`: Sealed never gets the vault's values, even with vault_read: vault fields are null and named in Event.Redacted (for indexes that must not hold personal data).
 
 ### HeldKey
 
@@ -463,6 +504,13 @@ HeldKey is a unique key an aggregate holds, as Aggregate.Index returns it.
 - `Value string`: The value, as the key's function returned it. The kernel gets only its SHA-256 hash.
 - `Global bool`
 - `Subject string`: For a personal key: the person the value belongs to.
+
+### Incident
+
+Incident is why a case stopped.
+
+- `Code string`
+- `Message string`
 
 ### Index
 
@@ -589,7 +637,8 @@ middleware decides as for any request.
 - `Authenticate func(r *http.Request) (*RequestContext, error)`: HTTP: who the person is, from the request (its Authorization header, say): their request context, merged over Context. Return nil or an error to refuse the request (401).
 - `Origins []string`: HTTP: browser origins allowed to call; a request with any other Origin is refused.
 - `Approvals string`: The domain of the approvals (ToolOptions.Approval), default mcp.
-- `Areas []string`: The areas whose tools are offered too (ToolOptions.Area), e.g. the kit's: kit.groups, kit.invitations, kit.memberships, kit.directory. Tools without an area always are.
+- `Allow []string`: Tools that need allowing (ToolOptions.Area), allowed by their area: the kit's writes that change who may do what (kit.groups, kit.invitations, kit.memberships; kit for all), or kernable for the event and process tools without a middleware on an open endpoint. Every other tool is offered as soon as MCP is on.
+- `Checked *bool`: A middleware checks every request per person (the kit's, or your own): the event and process tools are then offered on any endpoint. Detected when one of the app's listeners checks * or kernable.* (the kit does); set it when the middleware runs in another service.
 
 - `func MCPSettings(o *MCPOptions, env string) (*MCPOptions, error)`: MCPSettings applies env (KERNABLE_MCP) over the app's options and the defaults: the settings, or nil when MCP is off.
 
@@ -619,7 +668,7 @@ MCPTool is a tool as offered: its MCP description and what it runs.
 - `Once Once`
 - `Options ToolOptions`
 
-- `func ToolsOf(domains []*Domain, approvals string, areas ...string) ([]MCPTool, error)`: ToolsOf is the tools the domains declare, checked: unique names, a known aggregate for each command. The approvals' domain (default mcp) is left out; it adds the mcp_approval tool when a tool asks for approval.
+- `func ToolsOf(domains []*Domain, approvals string, allow ...string) ([]MCPTool, error)`: ToolsOf is the tools the domains declare, checked: unique names, a known aggregate for each command. The approvals' domain (default mcp) is left out; it adds the mcp_approval tool when a tool asks for approval.
 
 ### Manifest
 
@@ -1064,7 +1113,7 @@ declared is offered.
 - `AggregateID func(input map[string]any) string`: Commands: the aggregate's ID from the input, instead of AggregateIDField.
 - `Approval func(input map[string]any) string`: Commands: when a person must approve the call first: return a reason to hold it, "" to run it at once. The tool answers "needs approval" with an ID, the model can ask mcp_approval how it stands, and the command runs once a person approves it (Approve). It decides before the command runs: hold only what a person may allow.
 - `Destructive bool`: Commands: the tool may destroy or overwrite something (a hint for clients).
-- `Area string`: An area the tool belongs to: it is offered only when the app names the area in MCPOptions.Areas. The kit's tools have one each (kit.groups, ...), so they stay off until an app asks for them.
+- `Area string`: The tool needs allowing: offered only when the app allows its area (MCPOptions.Allow). For tools that change who may do what (the kit's kit.groups, kit.invitations, kit.memberships) or that no middleware would check. Without an area a tool is offered as soon as MCP is on.
 
 ### UniqueOption
 

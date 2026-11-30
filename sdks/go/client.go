@@ -561,6 +561,12 @@ func targetOf(t *queryTarget, domain string, payload []byte) *pb.Target {
 		return nil // no ID: no target, so a rule that needs one refuses
 	}
 	typ := t.aggregateType
+	if t.typeField != "" {
+		typ, _ = obj[t.typeField].(string)
+		if typ == "" {
+			return nil
+		}
+	}
 	if !strings.Contains(typ, ".") {
 		typ = domain + "." + typ
 	}

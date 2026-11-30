@@ -1,4 +1,4 @@
-tools: shop_Place, shop_AddItem, shop_Submit, shop_GetOrder, mcp_approval
+tools: shop_Place, shop_AddItem, shop_Submit, shop_GetOrder, kernable_GetEvents, kernable_FindEvents, kernable_GetCase, kernable_ListCases, mcp_approval
 placed order-54407fa335688aaa
 apples: true
 pears: pending (more than 10 of one item need the customer's approval)

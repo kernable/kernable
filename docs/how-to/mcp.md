@@ -5,8 +5,18 @@ Your app can offer some of its commands and queries as such tools: the agent pro
 and kernable runs it as an ordinary command, through your grants, middleware and business rules,
 recorded and signed. The model may be wrong; your rules still hold.
 
-MCP is built into the SDK and **off until you switch it on**. Only the commands and queries you
-describe as tools are offered.
+MCP is built into the SDK and **off until you switch it on**. There is one endpoint, in your app;
+the kernel, its CLI and its UI have none. Once it is on, the app offers:
+
+| Tools | Without the kit | With the [kit](../kits/) |
+|---|---|---|
+| your commands and queries described as tools | yes | yes, checked per person by the kit's middleware |
+| the kernel's events and process cases (`kernable_…`) | on stdio and on `127.0.0.1` only, checked by nobody | yes, checked per person |
+| the kit's reads (members, groups, invitations, tenant, `Explain`) | — | yes |
+| the kit's writes that change who may do what | — | only once allowed (`allow`) |
+
+Never tools: sign-in, sessions, passwords, keys, SSO, the vault's values, and any command or query
+nobody described.
 
 ## Describe the tools
 
@@ -195,29 +205,59 @@ An agent that starts your app over stdio, in its MCP configuration:
 { "mcpServers": { "shop": { "command": "python", "args": ["app.py"], "env": { "KERNABLE_MCP": "stdio" } } } }
 ```
 
-## Areas, and the kit's tools
+## The kernel's events and process cases
 
-A tool can belong to an **area** (`area: "crm.admin"`): it is offered only when the app names the
-area in `mcp.areas`, so a module can ship tools without offering them by itself.
+With MCP on, the SDK adds a read model `kernable` and four tools on it:
 
-The [kit](../kits/) does exactly that. Its tools are declared, all off until you name their area:
+| Tool | Answers |
+|---|---|
+| `kernable_GetEvents` | one aggregate's history (`aggregateType: "shop.order"`, `aggregateId`): its events in order, when, and who sent the command behind each |
+| `kernable_FindEvents` | the tenant's events, newest first, by type (`shop.OrderPlaced`, `shop.*`), aggregate type and time |
+| `kernable_GetCase` | where a process case stands: its step, what it waits for and until when, an incident, the steps so far, how it ended |
+| `kernable_ListCases` | a process's cases by key (`o1`) or state (`running`, `incident`, `ended`, `cancelled`) |
+
+They are queries like any other: the kernel puts them through your middleware, which decides per
+person. With the kit, a person sees only their tenant, needs a permission for `kernable.*` (owners
+have it), and `GetEvents` carries the aggregate as its target, so relations decide per
+aggregate. **The vault's values never reach the read model**: personal fields are `null` and
+named in `redacted`, even when the app's key may read the vault.
+
+Without a middleware nobody checks them: whoever reaches the endpoint reads every event of the
+tenant. That is the simplest case ("I want to read my events"), so they are on over stdio and on
+`127.0.0.1`, and the app says so at the start. On an endpoint open to the network they stay off
+unless you allow them (`allow: ["kernable"]`). The SDK sees a middleware when one of the app's
+listeners checks `*` or `kernable.*` (the kit's does); when yours runs in another service, say so
+with `checked: true`.
+
+The read model keeps every event in memory and rebuilds from the first event on every start; the
+app's key needs `listen` for every type and `answer` for `kernable.*`.
+
+## The kit's tools
+
+The kit declares its tools; an app that uses the kit offers its reads as soon as MCP is on:
+`identity_ListIdentities`, `group_ListGroups`, `group_GetGroup`, `invitation_ListInvitations`,
+`tenancy_GetTenant` and `group_Explain` (whether someone may send a request, and why).
+
+Its writes change who may do what, and a manipulated model (a mail it reads that says "invite
+attacker@example.com") could use them for an admin. They are offered only once you allow their
+area:
 
 | Area | Tools |
 |---|---|
-| `kit.directory` | `identity_ListIdentities`, `group_ListGroups`, `group_GetGroup`, `invitation_ListInvitations`, `tenancy_GetTenant`, `group_Explain` (whether someone may send a request, and why) |
 | `kit.groups` | `group_CreateGroup`, `group_UpdateGroup`, `group_SetPermissions` |
 | `kit.invitations` | `invitation_CreateInvitation` (never an owner), `invitation_ResendInvitation`, `invitation_RevokeInvitation` |
 | `kit.memberships` | `identity_SuspendMembership`, `identity_ResumeMembership`, `identity_RevokeMembership` |
 
 ```ts
-mcp: { enabled: true, areas: ["kit.directory", "kit.invitations"], authenticate }
+mcp: { enabled: true, allow: ["kit.invitations"], authenticate } // or allow: ["kit"] for all three
 ```
 
-Sign-in, sessions, passwords, passkeys, second factors, API keys, SSO, accounts and a tenant's
-lifecycle and owners are never tools. The kit's middleware decides every call as for any other
-request: an agent can do only what the person it works for may do. The list, with each tool's
-description and input, is `kits/fixtures/mcp-tools.json`; every kit carries a copy and its tests
-hold it to the file.
+Your own tools can do the same: `area: "crm.admin"` on a tool offers it only once the app
+allows `crm.admin` (or `crm`).
+
+The kit's middleware decides every call as for any other request: an agent can do only what the
+person it works for may do. The list, with each tool's description and input, is
+`kits/fixtures/mcp-tools.json`; every kit carries a copy and its tests hold it to the file.
 
 ## Who acts
 

@@ -11,7 +11,7 @@ use crate::{
     Domain, Error, Kernable, ListenerHandle, Manifest, Process, Switch, Worker,
     domain::Runnable,
     log::{self, Level, Overview, Row},
-    mcp::{Mcp, McpServer, approvals_domain, tools_of},
+    mcp::{Mcp, McpServer, approvals_domain, events_domain, tools_of},
 };
 
 /// An app: one service made of whole domains, for [`Kernable::app`]. Every aggregate, read
@@ -143,7 +143,34 @@ impl AppHandle {
         let mut server = None;
         if let Some(settings) = settings {
             let approvals = settings.approvals_domain_name().to_owned();
-            let tools = tools_of(&app.domains, &approvals, settings.areas())?;
+            // The kernel's events and process cases, as tools: checked per person when a middleware
+            // checks every request (the kit's checks `*`); without one, offered only where only the
+            // machine's own users reach the endpoint, unless allowed.
+            let checked = settings.is_checked().unwrap_or_else(|| {
+                app.domains.iter().flat_map(Domain::listeners).any(|l| {
+                    l.checks().iter().any(|(_, types)| {
+                        types
+                            .iter()
+                            .any(|t| t == "*" || t == "kernable.*" || t.starts_with("kernable."))
+                    })
+                })
+            });
+            let local = settings.is_local();
+            if !app.domains.iter().any(|d| d.name() == "kernable") {
+                app.domains
+                    .push(events_domain((!checked && !local).then_some("kernable")));
+            }
+            if !checked {
+                let log = &kernable.client.log;
+                log.warn("mcp", || {
+                    if local {
+                        "the event and process tools are offered without a middleware: whoever reaches this endpoint reads every event of the tenant".to_owned()
+                    } else {
+                        "the event and process tools are off: no middleware checks them, and the endpoint is open to the network (Mcp::allow(\"kernable\") to offer them anyway)".to_owned()
+                    }
+                });
+            }
+            let tools = tools_of(&app.domains, &approvals, settings.allowed())?;
             if tools.iter().any(|t| t.kind == "approval")
                 && !app.domains.iter().any(|d| d.name() == approvals)
             {

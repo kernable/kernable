@@ -164,7 +164,9 @@ type QuerySchema struct {
 	tool   *ToolOptions
 }
 
-type queryTarget struct{ aggregateType, field string }
+// queryTarget is what a query is about: the aggregate type, or the data's field typeField that
+// holds it (qualified), and the field with the aggregate's ID.
+type queryTarget struct{ aggregateType, field, typeField string }
 
 // Query declares what queryType queries (unqualified) are about; chain Target or Tool on it.
 // Clients that ask such queries need the domain: Client.Use(domain). Declared already, it
@@ -186,7 +188,7 @@ func (d *Domain) Query(queryType string) *QuerySchema {
 // shop.order), whose ID is in the data's field. The SDK sends it with the query, signed, and a
 // middleware decides on it as on a command's aggregate.
 func (s *QuerySchema) Target(aggregateType, field string) *QuerySchema {
-	s.target = &queryTarget{aggregateType, field}
+	s.target = &queryTarget{aggregateType: aggregateType, field: field}
 	return s
 }
 
