@@ -1553,7 +1553,8 @@ The approvals of an app's MCP tools (`ToolOptions.approval`), as a domain of the
 (default `mcp`): the aggregate `approval` (`Request`, `Approve`, `Decline`, `Finish`), the
 read model `<domain>-approvals` (`GetApproval { id }`, `ListApprovals { state? }`) and the
 reactor `<domain>-runner`, which carries out an approved command (with its own command ID, so
-once) and records how it went. `Kernable.app` adds it when a tool asks for approval. The held
+once) as the person who asked for it, and records how it went (the approver in
+`attributes["<domain>.approved_by"]`). The view keeps each tenant's approvals apart. `Kernable.app` adds it when a tool asks for approval. The held
 command's data is kept in the vault and erased once it is carried out or declined: the command
 itself then holds it. Your middleware decides who may approve (`<domain>.Approve`).
 

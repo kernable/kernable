@@ -300,10 +300,11 @@ func TestAnAgentOrdersOverMCPRecordedOnceRefusedOverTheLimitApprovedByAPerson(t 
 		},
 	})
 	type row struct {
-		ID     string `json:"id"`
-		SKU    string `json:"sku"`
-		By     string `json:"by"`
-		Client string `json:"client"`
+		ID         string `json:"id"`
+		SKU        string `json:"sku"`
+		By         string `json:"by"`
+		Client     string `json:"client"`
+		ApprovedBy string `json:"approved_by,omitempty"`
 	}
 	var mu sync.Mutex
 	var orders []row
@@ -311,7 +312,8 @@ func TestAnAgentOrdersOverMCPRecordedOnceRefusedOverTheLimitApprovedByAPerson(t 
 	On(view, "OrderPlaced", func(ctx *ListenerContext, d placeData) error {
 		mu.Lock()
 		defer mu.Unlock()
-		orders = append(orders, row{ctx.Event.AggregateID, d.SKU, ctx.Event.Request.SenderIdentity, ctx.Event.Request.Attributes["mcp.client"]})
+		orders = append(orders, row{ctx.Event.AggregateID, d.SKU, ctx.Event.Request.SenderIdentity, ctx.Event.Request.Attributes["mcp.client"],
+			ctx.Event.Request.Attributes["mcp.approved_by"]})
 		return nil
 	})
 	Answer(view, "ListOrders", func(_ *QueryContext, _ map[string]any) (map[string]any, error) {
@@ -440,6 +442,13 @@ func TestAnAgentOrdersOverMCPRecordedOnceRefusedOverTheLimitApprovedByAPerson(t 
 		t.Fatal(p)
 	}
 	ctx := context.Background()
+	// Another tenant sees none of them.
+	if l, err := c.Query(ctx, Query{Domain: "mcp", Type: "ListApprovals", Data: map[string]any{}, Tenant: "other"}); err != nil || string(l) != "[]" {
+		t.Fatal("another tenant's approvals:", string(l), err)
+	}
+	if g, err := c.Query(ctx, Query{Domain: "mcp", Type: "GetApproval", Data: map[string]any{"id": approval}, Tenant: "other"}); err != nil || string(g) != "null" {
+		t.Fatal("another tenant's approval:", string(g), err)
+	}
 	if o, err := Approve(ctx, c, approval, ApprovalOptions{Note: "ok for the copper", Context: &RequestContext{SenderIdentity: "bob"}}); err != nil || !o.Committed {
 		t.Fatal(o, err)
 	}
@@ -454,8 +463,13 @@ func TestAnAgentOrdersOverMCPRecordedOnceRefusedOverTheLimitApprovedByAPerson(t 
 	if status["state"] != "carried_out" || status["decided_by"] != "bob" || status["note"] != "ok for the copper" {
 		t.Fatal(status)
 	}
-	if n := len(structured(call("shop_ListOrders", `{}`))["orders"].([]any)); n != 2 {
-		t.Fatal(n)
+	listedNow := structured(call("shop_ListOrders", `{}`))["orders"].([]any)
+	if len(listedNow) != 2 {
+		t.Fatal(listedNow)
+	}
+	// Placed as the person the agent worked for; the approver on record.
+	if o := listedNow[1].(map[string]any); o["by"] != "alice" || o["approved_by"] != "bob" {
+		t.Fatal(o)
 	}
 	if o, _ := Approve(ctx, c, approval, ApprovalOptions{Context: &RequestContext{SenderIdentity: "bob"}}); o.Committed {
 		t.Fatal("decided already")

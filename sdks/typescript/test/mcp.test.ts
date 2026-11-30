@@ -14,7 +14,7 @@ import { TestKernel, freePort } from "./kernel.ts";
 
 function buying() {
   const shop = domain("shop");
-  const orders = new Map<string, { sku: string; euros: number; by?: string; client?: string }>();
+  const orders = new Map<string, { sku: string; euros: number; by?: string; client?: string; approvedBy?: string }>();
   shop.aggregate("order", { placed: false }).command("Place", (s, data: { sku: string; qty: number; euros: number }) => {
     if (s.placed) throw new Rejected("placed already", "placed");
     if (data.euros > 5000) throw new Rejected("orders over €5,000 are not allowed", "limit_exceeded");
@@ -33,7 +33,8 @@ function buying() {
   });
   shop.readModel("orders")
     .on("OrderPlaced", (data: { sku: string; euros: number }, evt, ctx) => {
-      orders.set(evt.aggregateId, { ...data, by: ctx.request.senderIdentity, client: ctx.request.attributes?.["mcp.client"] });
+      const approvedBy = ctx.request.attributes?.["mcp.approved_by"];
+      orders.set(evt.aggregateId, { ...data, by: ctx.request.senderIdentity, client: ctx.request.attributes?.["mcp.client"], ...(approvedBy ? { approvedBy } : {}) });
     })
     .query("ListOrders", () => ({ orders: [...orders.entries()].map(([id, o]) => ({ id, ...o })) }));
   shop.query("ListOrders").tool({ description: "The orders placed so far" });
@@ -123,6 +124,9 @@ test("an agent orders over MCP: recorded, once, refused over the limit, approved
     assert.equal(pending.state, "pending");
     assert.equal(pending.requested_by, "alice");
     assert.equal((await kernable.query<unknown[]>({ domain: "mcp", type: "ListApprovals", data: { state: "pending" } })).length, 1);
+    // Another tenant sees none of them.
+    assert.equal((await kernable.query<unknown[]>({ domain: "mcp", type: "ListApprovals", data: {}, tenant: "other" })).length, 0);
+    assert.equal(await kernable.query({ domain: "mcp", type: "GetApproval", data: { id }, tenant: "other" }), null);
 
     // A person approves: the order is placed once, and the approval says how it went.
     assert.ok((await approve(kernable, id, { note: "ok for the copper", context: { senderIdentity: "bob" } })).committed);
@@ -137,6 +141,9 @@ test("an agent orders over MCP: recorded, once, refused over the limit, approved
     assert.equal(status?.note, "ok for the copper");
     listed = (await call("shop_ListOrders", {}, session)).structuredContent.orders;
     assert.deepEqual(listed.map((o: { sku: string }) => o.sku), ["steel-4mm", "copper"]);
+    // Placed as the person the agent worked for; the approver on record.
+    assert.equal(listed[1].by, "alice");
+    assert.equal(listed[1].approvedBy, "bob");
     assert.equal((await approve(kernable, id, { context: { senderIdentity: "bob" } })).committed, false, "decided already");
 
     // Declined: never placed.

@@ -678,8 +678,10 @@ def approvals_domain(name: str = "mcp") -> "Domain":
     """The approvals of an app's MCP tools (`Tool.approval`), as a domain of their own (default
     `mcp`): the aggregate `approval` (`Request`, `Approve`, `Decline`, `Finish`), the read model
     `<name>-approvals` (`GetApproval {"id"}`, `ListApprovals {"state"?}`) and the reactor
-    `<name>-runner`, which carries out an approved command (with its own command ID, so once) and
-    records how it went. `Kernable.app` adds it when a tool asks for approval. The held command's
+    `<name>-runner`, which carries out an approved command (with its own command ID, so once) as
+    the person who asked for it, and records how it went (the approver in
+    `attributes["<name>.approved_by"]`). The view keeps each tenant's approvals apart.
+    `Kernable.app` adds it when a tool asks for approval. The held command's
     data is kept in the vault and erased once it is carried out or declined: the command itself
     then holds it. Your middleware decides who may approve (`<name>.Approve`)."""
     from . import Rejected, domain
@@ -693,11 +695,12 @@ def approvals_domain(name: str = "mcp") -> "Domain":
     d.event("ApprovalGranted", 1).personal(["command"], subject)
     d.event("ApprovalClosed", 1).erases(subject)
     approval = d.aggregate("approval", {"state": "none"})
-    approval.apply("ApprovalRequested", lambda s, data: {"state": "pending", "command": data["command"]})
+    approval.apply("ApprovalRequested", lambda s, data: {"state": "pending", "command": data["command"], "by": data.get("by"),
+                                                         "tool": data.get("tool")})
     approval.apply("ApprovalGranted", lambda s, data: {**s, "state": "granted"})
     approval.apply("ApprovalDeclined", lambda s, data: {**s, "state": "declined"})
     approval.apply("ApprovalCarriedOut", lambda s, data: {**s, "state": "done"})
-    approval.apply("ApprovalClosed", lambda s, data: {"state": s["state"]})
+    approval.apply("ApprovalClosed", lambda s, data: {"state": s["state"], "by": s.get("by"), "tool": s.get("tool")})
 
     def undecided(s) -> None:
         if s["state"] == "none":
@@ -714,7 +717,7 @@ def approvals_domain(name: str = "mcp") -> "Domain":
     def approve_(s, data, cmd, ctx):
         undecided(s)
         return [{"type": "ApprovalGranted", "data": {"by": ctx.request.sender_identity or None, "note": (data or {}).get("note"),
-                                                     "command": s["command"]}}]
+                                                     "command": s["command"], "requested_by": s.get("by"), "tool": s.get("tool")}}]
 
     def decline_(s, data, cmd, ctx):
         undecided(s)
@@ -731,12 +734,13 @@ def approvals_domain(name: str = "mcp") -> "Domain":
     approval.command("Decline", decline_)
     approval.command("Finish", finish)
 
-    rows: dict[str, dict] = {}
+    # Per tenant: `(tenant, id)`.
+    rows: dict[tuple[str, str], dict] = {}
     view = d.read_model(f"{name}-approvals")
 
     @view.on("ApprovalRequested")
     def _(data, evt):
-        rows[evt.aggregate_id] = {
+        rows[(evt.tenant, evt.aggregate_id)] = {
             "id": evt.aggregate_id, "state": "pending", "tool": data["tool"], "reason": data["reason"], "requested_by": data.get("by"),
             "requested_at": evt.created_at.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
             "decided_by": None, "note": None, "result": None,
@@ -744,7 +748,7 @@ def approvals_domain(name: str = "mcp") -> "Domain":
 
     def decide(state):
         def on(data, evt):
-            row = rows.get(evt.aggregate_id)
+            row = rows.get((evt.tenant, evt.aggregate_id))
             if row:
                 row.update(state=state, decided_by=data.get("by"), note=data.get("note"))
         return on
@@ -754,12 +758,13 @@ def approvals_domain(name: str = "mcp") -> "Domain":
 
     @view.on("ApprovalCarriedOut")
     def _(data, evt):
-        row = rows.get(evt.aggregate_id)
+        row = rows.get((evt.tenant, evt.aggregate_id))
         if row:
             row.update(state="carried_out" if data.get("committed") else "failed", result=data)
 
-    view.query("GetApproval", lambda data: rows.get((data or {}).get("id")))
-    view.query("ListApprovals", lambda data: [r for r in rows.values() if not (data or {}).get("state") or r["state"] == data["state"]])
+    view.query("GetApproval", lambda data, qry: rows.get((qry.tenant, (data or {}).get("id"))))
+    view.query("ListApprovals", lambda data, qry: [r for (tenant, _), r in rows.items()
+                                                   if tenant == qry.tenant and (not (data or {}).get("state") or r["state"] == data["state"])])
 
     runner = d.reactor(f"{name}-runner")
 
@@ -768,8 +773,16 @@ def approvals_domain(name: str = "mcp") -> "Domain":
         held = data.get("command")
         if not held:
             return  # erased before it ran: nothing left to do
+        # As the person who asked for it (the agent worked for them); the approver is on record.
         follow = ctx.follow()
-        context = replace(follow, attributes={**follow.attributes, f"{name}.approval": evt.aggregate_id})
+        attributes = {**follow.attributes, f"{name}.approval": evt.aggregate_id}
+        if data.get("by"):
+            attributes[f"{name}.approved_by"] = data["by"]
+        if data.get("tool"):
+            attributes["mcp.tool"] = data["tool"]
+        context = replace(follow, attributes=attributes)
+        if "requested_by" in data:
+            context = replace(context, sender_identity=data["requested_by"] or "")
         try:
             events = ctx.submit(held["aggregateType"], held["aggregateId"], held["type"], held.get("data"), id=held["id"],
                                 domain=held["domain"], context=context)

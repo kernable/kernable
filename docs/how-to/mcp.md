@@ -304,7 +304,9 @@ course. A query answers with its data.
 
 `approval` holds a call for a person: return a reason (or `true`) and the command does not run
 yet. The model gets an approval ID and can ask `mcp_approval` how it stands; once a person
-approves it in your application, the command runs, once, and the approval records how it went.
+approves it in your application, the command runs, once, as the person the agent worked for
+(their permissions still apply), with the approver in `attributes["mcp.approved_by"]`, and the
+approval records how it went. Each tenant sees only its own approvals.
 
 ::: code-group
 ```ts [TypeScript]

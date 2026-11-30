@@ -1039,6 +1039,8 @@ type ApprovalRow struct {
 type approvalState struct {
 	State   string         `json:"state"`
 	Command map[string]any `json:"command,omitempty"`
+	By      *string        `json:"by,omitempty"`
+	Tool    string         `json:"tool,omitempty"`
 }
 
 func nonEmpty(s string) *string {
@@ -1051,8 +1053,9 @@ func nonEmpty(s string) *string {
 // ApprovalsDomain is the approvals of an app's MCP tools (ToolOptions.Approval), as a domain of
 // their own (default mcp): the aggregate approval (Request, Approve, Decline, Finish), the read
 // model <name>-approvals (GetApproval {id}, ListApprovals {state}) and the reactor
-// <name>-runner, which carries out an approved command (with its own command ID, so once) and
-// records how it went. Client.App adds it when a tool asks for approval. The held command's data
+// <name>-runner, which carries out an approved command (with its own command ID, so once) as the
+// person who asked for it, and records how it went (the approver in
+// attributes["<name>.approved_by"]). The view keeps each tenant's approvals apart. Client.App adds it when a tool asks for approval. The held command's data
 // is kept in the vault and erased once it is carried out or declined: the command itself then
 // holds it. Your middleware decides who may approve (<name>.Approve).
 func ApprovalsDomain(name string) *Domain {
@@ -1067,8 +1070,10 @@ func ApprovalsDomain(name string) *Domain {
 	a := NewAggregate(d, "approval", approvalState{State: "none"})
 	Apply(a, "ApprovalRequested", func(_ *ApplyContext, s *approvalState, data struct {
 		Command map[string]any `json:"command"`
+		By      *string        `json:"by"`
+		Tool    string         `json:"tool"`
 	}) {
-		*s = approvalState{State: "pending", Command: data.Command}
+		*s = approvalState{State: "pending", Command: data.Command, By: data.By, Tool: data.Tool}
 	})
 	Apply(a, "ApprovalGranted", func(_ *ApplyContext, s *approvalState, _ json.RawMessage) { s.State = "granted" })
 	Apply(a, "ApprovalDeclined", func(_ *ApplyContext, s *approvalState, _ json.RawMessage) { s.State = "declined" })
@@ -1098,7 +1103,8 @@ func ApprovalsDomain(name string) *Domain {
 		if err := undecided(s); err != nil {
 			return nil, err
 		}
-		return Events(Event("ApprovalGranted", map[string]any{"by": nonEmpty(ctx.Request.SenderIdentity), "note": data.Note, "command": s.Command})), nil
+		return Events(Event("ApprovalGranted", map[string]any{"by": nonEmpty(ctx.Request.SenderIdentity), "note": data.Note, "command": s.Command,
+			"requested_by": s.By, "tool": nonEmpty(s.Tool)})), nil
 	})
 	Handle(a, "Decline", func(ctx *CommandContext, s approvalState, data note) ([]NewEvent, error) {
 		if err := undecided(s); err != nil {
@@ -1116,9 +1122,11 @@ func ApprovalsDomain(name string) *Domain {
 		return Events(Event("ApprovalCarriedOut", data), Event("ApprovalClosed", map[string]any{})), nil
 	})
 
+	// Per tenant: tenant|id.
 	var mu sync.Mutex
 	rows := map[string]*ApprovalRow{}
 	order := []string{}
+	keyOf := func(tenant, id string) string { return tenant + "|" + id }
 	view := d.ReadModel(name + "-approvals")
 	On(view, "ApprovalRequested", func(ctx *ListenerContext, data struct {
 		Tool   string  `json:"tool"`
@@ -1128,10 +1136,11 @@ func ApprovalsDomain(name string) *Domain {
 		mu.Lock()
 		defer mu.Unlock()
 		id := ctx.Event.AggregateID
-		if rows[id] == nil {
-			order = append(order, id)
+		key := keyOf(ctx.Event.Tenant, id)
+		if rows[key] == nil {
+			order = append(order, key)
 		}
-		rows[id] = &ApprovalRow{ID: id, State: "pending", Tool: data.Tool, Reason: data.Reason, RequestedBy: data.By,
+		rows[key] = &ApprovalRow{ID: id, State: "pending", Tool: data.Tool, Reason: data.Reason, RequestedBy: data.By,
 			RequestedAt: ctx.Event.CreatedAt.UTC().Format("2006-01-02T15:04:05.000Z")}
 		return nil
 	})
@@ -1145,7 +1154,7 @@ func ApprovalsDomain(name string) *Domain {
 		}) error {
 			mu.Lock()
 			defer mu.Unlock()
-			if r := rows[ctx.Event.AggregateID]; r != nil {
+			if r := rows[keyOf(ctx.Event.Tenant, ctx.Event.AggregateID)]; r != nil {
 				r.State, r.DecidedBy, r.Note = state, data.By, data.Note
 			}
 			return nil
@@ -1156,7 +1165,7 @@ func ApprovalsDomain(name string) *Domain {
 	On(view, "ApprovalCarriedOut", func(ctx *ListenerContext, data map[string]any) error {
 		mu.Lock()
 		defer mu.Unlock()
-		if r := rows[ctx.Event.AggregateID]; r != nil {
+		if r := rows[keyOf(ctx.Event.Tenant, ctx.Event.AggregateID)]; r != nil {
 			r.State = "failed"
 			if c, _ := data["committed"].(bool); c {
 				r.State = "carried_out"
@@ -1165,25 +1174,28 @@ func ApprovalsDomain(name string) *Domain {
 		}
 		return nil
 	})
-	Answer(view, "GetApproval", func(_ *QueryContext, data struct {
+	Answer(view, "GetApproval", func(q *QueryContext, data struct {
 		ID string `json:"id"`
 	}) (*ApprovalRow, error) {
 		mu.Lock()
 		defer mu.Unlock()
-		if r := rows[data.ID]; r != nil {
+		if r := rows[keyOf(q.Tenant, data.ID)]; r != nil {
 			copied := *r
 			return &copied, nil
 		}
 		return nil, nil
 	})
-	Answer(view, "ListApprovals", func(_ *QueryContext, data struct {
+	Answer(view, "ListApprovals", func(q *QueryContext, data struct {
 		State string `json:"state"`
 	}) ([]ApprovalRow, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		out := []ApprovalRow{}
-		for _, id := range order {
-			if r := rows[id]; data.State == "" || r.State == data.State {
+		for _, key := range order {
+			if !strings.HasPrefix(key, q.Tenant+"|") {
+				continue
+			}
+			if r := rows[key]; data.State == "" || r.State == data.State {
 				out = append(out, *r)
 			}
 		}
@@ -1200,18 +1212,36 @@ func ApprovalsDomain(name string) *Domain {
 			Data          json.RawMessage `json:"data"`
 			ID            string          `json:"id"`
 		} `json:"command"`
+		By          *string         `json:"by"`
+		RequestedBy json.RawMessage `json:"requested_by"`
+		Tool        *string         `json:"tool"`
 	}) error {
 		held := data.Command
 		if held == nil {
 			return nil // erased before it ran: nothing left to do
 		}
+		// As the person who asked for it (the agent worked for them); the approver is on record.
 		rc := ctx.Follow()
 		attributes := map[string]string{}
 		for k, v := range rc.Attributes {
 			attributes[k] = v
 		}
 		attributes[name+".approval"] = ctx.Event.AggregateID
+		if data.By != nil && *data.By != "" {
+			attributes[name+".approved_by"] = *data.By
+		}
+		if data.Tool != nil && *data.Tool != "" {
+			attributes["mcp.tool"] = *data.Tool
+		}
 		rc.Attributes = attributes
+		if len(data.RequestedBy) > 0 {
+			var requester *string
+			_ = json.Unmarshal(data.RequestedBy, &requester)
+			rc.SenderIdentity = ""
+			if requester != nil {
+				rc.SenderIdentity = *requester
+			}
+		}
 		result := map[string]any{"committed": true}
 		events, err := ctx.Submit(Command{Domain: held.Domain, AggregateType: held.AggregateType, AggregateID: held.AggregateID, Type: held.Type,
 			Data: held.Data, ID: held.ID, Context: &rc})

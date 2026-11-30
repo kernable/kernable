@@ -1613,13 +1613,19 @@ struct ApprovalState {
     state: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     command: Option<Value>,
+    /// Who asked for it, and through which tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    by: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tool: Option<Value>,
 }
 
 /// The approvals of an app's MCP tools ([`Tool::approval`]), as a domain of their own (default
 /// `mcp`): the aggregate `approval` (`Request`, `Approve`, `Decline`, `Finish`), the read model
 /// `<name>-approvals` (`GetApproval {id}`, `ListApprovals {state}`) and the reactor
-/// `<name>-runner`, which carries out an approved command (with its own command ID, so once) and
-/// records how it went. An app adds it when a tool asks for approval. The held command's data is
+/// `<name>-runner`, which carries out an approved command (with its own command ID, so once) as
+/// the person who asked for it, and records how it went (the approver in
+/// `attributes["<name>.approved_by"]`). The view keeps each tenant's approvals apart. An app adds it when a tool asks for approval. The held command's data is
 /// kept in the vault and erased once it is carried out or declined: the command itself then
 /// holds it. Your middleware decides who may approve (`<name>.Approve`).
 pub fn approvals_domain(name: &str) -> Domain {
@@ -1637,7 +1643,7 @@ pub fn approvals_domain(name: &str) -> Domain {
         "approval",
         ApprovalState {
             state: "none".into(),
-            command: None,
+            ..ApprovalState::default()
         },
     );
     a.apply(
@@ -1646,6 +1652,8 @@ pub fn approvals_domain(name: &str) -> Domain {
             *s = ApprovalState {
                 state: "pending".into(),
                 command: data.get("command").cloned(),
+                by: data.get("by").cloned(),
+                tool: data.get("tool").cloned(),
             };
         },
     );
@@ -1687,7 +1695,10 @@ pub fn approvals_domain(name: &str) -> Domain {
         undecided(s)?;
         Ok(vec![crate::NewEvent::new(
             "ApprovalGranted",
-            json!({ "by": by(ctx), "note": data.get("note"), "command": s.command }),
+            json!({
+                "by": by(ctx), "note": data.get("note"), "command": s.command,
+                "requested_by": s.by.clone().unwrap_or(Value::Null), "tool": s.tool,
+            }),
         )])
     });
     a.command("Decline", move |s: &ApprovalState, data: Value, _, ctx| {
@@ -1710,10 +1721,17 @@ pub fn approvals_domain(name: &str) -> Domain {
         ])
     });
 
-    let rows: Arc<Mutex<Vec<Value>>> = Arc::default();
+    // Per tenant: each row with its tenant.
+    type Rows = Arc<Mutex<Vec<(String, Value)>>>;
+    let rows: Rows = Arc::default();
     let view = d.read_model(&format!("{name}-approvals"));
-    let update = |rows: &Arc<Mutex<Vec<Value>>>, id: &str, f: &dyn Fn(&mut Map<String, Value>)| {
-        if let Some(Value::Object(row)) = rows.lock().unwrap().iter_mut().find(|r| r["id"] == id) {
+    let update = |rows: &Rows, tenant: &str, id: &str, f: &dyn Fn(&mut Map<String, Value>)| {
+        if let Some((_, Value::Object(row))) = rows
+            .lock()
+            .unwrap()
+            .iter_mut()
+            .find(|(t, r)| t == tenant && r["id"] == id)
+        {
             f(row);
         }
     };
@@ -1722,12 +1740,12 @@ pub fn approvals_domain(name: &str) -> Domain {
         let r = Arc::clone(&r);
         async move {
             let mut rows = r.lock().unwrap();
-            rows.retain(|row| row["id"] != evt.aggregate_id.as_str());
-            rows.push(json!({
+            rows.retain(|(t, row)| t != &evt.tenant || row["id"] != evt.aggregate_id.as_str());
+            rows.push((evt.tenant.clone(), json!({
                 "id": evt.aggregate_id, "state": "pending", "tool": data["tool"], "reason": data["reason"],
                 "requested_by": data["by"], "requested_at": evt.created_at.to_string(),
                 "decided_by": null, "note": null, "result": null,
-            }));
+            })));
             Ok(())
         }
     });
@@ -1739,7 +1757,7 @@ pub fn approvals_domain(name: &str) -> Domain {
         view.on(event, move |data: Value, evt, _| {
             let r = Arc::clone(&r);
             async move {
-                update(&r, &evt.aggregate_id, &|row| {
+                update(&r, &evt.tenant, &evt.aggregate_id, &|row| {
                     row.insert("state".into(), json!(state));
                     row.insert(
                         "decided_by".into(),
@@ -1759,7 +1777,7 @@ pub fn approvals_domain(name: &str) -> Domain {
         let r = Arc::clone(&r);
         async move {
             let committed = data.get("committed") == Some(&Value::Bool(true));
-            update(&r, &evt.aggregate_id, &|row| {
+            update(&r, &evt.tenant, &evt.aggregate_id, &|row| {
                 row.insert(
                     "state".into(),
                     json!(if committed { "carried_out" } else { "failed" }),
@@ -1770,7 +1788,7 @@ pub fn approvals_domain(name: &str) -> Domain {
         }
     });
     let r = Arc::clone(&rows);
-    view.query("GetApproval", move |data: Value, _, _| {
+    view.query("GetApproval", move |data: Value, qry, _| {
         let r = Arc::clone(&r);
         async move {
             let id = data
@@ -1781,21 +1799,23 @@ pub fn approvals_domain(name: &str) -> Domain {
             let rows = r.lock().unwrap();
             Ok(rows
                 .iter()
-                .find(|row| row["id"] == id.as_str())
-                .cloned()
+                .find(|(t, row)| *t == qry.tenant && row["id"] == id.as_str())
+                .map(|(_, row)| row.clone())
                 .unwrap_or(Value::Null))
         }
     });
     let r = Arc::clone(&rows);
-    view.query("ListApprovals", move |data: Value, _, _| {
+    view.query("ListApprovals", move |data: Value, qry, _| {
         let r = Arc::clone(&r);
         async move {
             let state = data.get("state").and_then(Value::as_str).map(str::to_owned);
             let rows = r.lock().unwrap();
             Ok(Value::Array(
                 rows.iter()
-                    .filter(|row| state.as_deref().is_none_or(|s| row["state"] == s))
-                    .cloned()
+                    .filter(|(t, row)| {
+                        *t == qry.tenant && state.as_deref().is_none_or(|s| row["state"] == s)
+                    })
+                    .map(|(_, row)| row.clone())
                     .collect(),
             ))
         }
@@ -1810,10 +1830,33 @@ pub fn approvals_domain(name: &str) -> Domain {
                 return Ok(()); // erased before it ran: nothing left to do
             };
             let text = |k: &str| held.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
+            // As the person who asked for it (the agent worked for them); the approver is on
+            // record.
             let mut context = ctx.follow();
             context
                 .attributes
                 .insert(format!("{domain_name}.approval"), evt.aggregate_id.clone());
+            if let Some(by) = data
+                .get("by")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                context
+                    .attributes
+                    .insert(format!("{domain_name}.approved_by"), by.to_owned());
+            }
+            if let Some(tool) = data
+                .get("tool")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                context
+                    .attributes
+                    .insert("mcp.tool".into(), tool.to_owned());
+            }
+            if let Some(requester) = data.get("requested_by") {
+                context.sender_identity = requester.as_str().unwrap_or("").to_owned();
+            }
             let submitted = ctx
                 .submit(
                     Submit::new(

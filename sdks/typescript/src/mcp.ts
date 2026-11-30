@@ -606,7 +606,7 @@ export interface ApprovalRow {
   result: { committed: boolean; code?: string; message?: string; position?: number } | null;
 }
 
-type ApprovalState = { state: "none" | "pending" | "granted" | "declined" | "done"; command?: Held };
+type ApprovalState = { state: "none" | "pending" | "granted" | "declined" | "done"; command?: Held; by?: string | null; tool?: string };
 type Held = { domain: string; aggregateType: string; aggregateId: string; type: string; data: unknown; id: string };
 
 /**
@@ -614,7 +614,8 @@ type Held = { domain: string; aggregateType: string; aggregateId: string; type: 
  * (default `mcp`): the aggregate `approval` (`Request`, `Approve`, `Decline`, `Finish`), the
  * read model `<domain>-approvals` (`GetApproval { id }`, `ListApprovals { state? }`) and the
  * reactor `<domain>-runner`, which carries out an approved command (with its own command ID, so
- * once) and records how it went. `Kernable.app` adds it when a tool asks for approval. The held
+ * once) as the person who asked for it, and records how it went (the approver in
+ * `attributes["<domain>.approved_by"]`). The view keeps each tenant's approvals apart. `Kernable.app` adds it when a tool asks for approval. The held
  * command's data is kept in the vault and erased once it is carried out or declined: the command
  * itself then holds it. Your middleware decides who may approve (`<domain>.Approve`).
  */
@@ -625,18 +626,18 @@ export function approvalsDomain(name = "mcp"): Domain {
   d.event("ApprovalGranted", 1).personal(["command"], subject);
   d.event("ApprovalClosed", 1).erases(subject);
   const approval = d.aggregate<ApprovalState>("approval", { state: "none" });
-  approval.apply("ApprovalRequested", (s, data: { command: Held }) => ({ state: "pending", command: data.command }));
+  approval.apply("ApprovalRequested", (s, data: { command: Held; by?: string | null; tool?: string }) => ({ state: "pending", command: data.command, by: data.by ?? null, tool: data.tool }));
   approval.apply("ApprovalGranted", (s) => ({ ...s, state: "granted" }));
   approval.apply("ApprovalDeclined", (s) => ({ ...s, state: "declined" }));
   approval.apply("ApprovalCarriedOut", (s) => ({ ...s, state: "done" }));
-  approval.apply("ApprovalClosed", (s) => ({ state: s.state }));
+  approval.apply("ApprovalClosed", (s) => ({ state: s.state, by: s.by, tool: s.tool }));
   approval.command("Request", (s, data: { tool: string; reason: string; command: Held }, _cmd, ctx) => {
     if (s.state !== "none") throw new Rejected("this approval exists already", "approval_exists");
     return [{ type: "ApprovalRequested", data: { tool: data.tool, reason: data.reason, command: data.command, by: ctx.request.senderIdentity ?? null } }];
   });
   approval.command("Approve", (s, data: { note?: string }, _cmd, ctx) => {
     if (s.state !== "pending") throw new Rejected(s.state === "none" ? "no such approval" : "this approval is decided already", s.state === "none" ? "not_found" : "decided");
-    return [{ type: "ApprovalGranted", data: { by: ctx.request.senderIdentity ?? null, note: data?.note ?? null, command: s.command } }];
+    return [{ type: "ApprovalGranted", data: { by: ctx.request.senderIdentity ?? null, note: data?.note ?? null, command: s.command, requested_by: s.by ?? null, tool: s.tool ?? null } }];
   });
   approval.command("Decline", (s, data: { note?: string }, _cmd, ctx) => {
     if (s.state !== "pending") throw new Rejected(s.state === "none" ? "no such approval" : "this approval is decided already", s.state === "none" ? "not_found" : "decided");
@@ -650,35 +651,43 @@ export function approvalsDomain(name = "mcp"): Domain {
     return [{ type: "ApprovalCarriedOut", data }, { type: "ApprovalClosed", data: {} }];
   });
 
+  // Per tenant: `tenant|id`.
   const rows = new Map<string, ApprovalRow>();
+  const keyOf = (tenant: string, id: string) => `${tenant}|${id}`;
   const view = d.readModel(`${name}-approvals`);
   view.on("ApprovalRequested", (data: { tool: string; reason: string; by: string | null }, evt) => {
-    rows.set(evt.aggregateId, {
+    rows.set(keyOf(evt.tenant, evt.aggregateId), {
       id: evt.aggregateId, state: "pending", tool: data.tool, reason: data.reason, requested_by: data.by,
       requested_at: evt.createdAt.toISOString(), decided_by: null, note: null, result: null,
     });
   });
-  const decide = (state: ApprovalRow["state"]) => (data: { by: string | null; note: string | null }, evt: { aggregateId: string }) => {
-    const row = rows.get(evt.aggregateId);
+  const decide = (state: ApprovalRow["state"]) => (data: { by: string | null; note: string | null }, evt: { tenant: string; aggregateId: string }) => {
+    const row = rows.get(keyOf(evt.tenant, evt.aggregateId));
     if (row) Object.assign(row, { state, decided_by: data.by, note: data.note });
   };
   view.on("ApprovalGranted", decide("approved"));
   view.on("ApprovalDeclined", decide("declined"));
   view.on("ApprovalCarriedOut", (data: { committed: boolean; code?: string; message?: string; position?: number }, evt) => {
-    const row = rows.get(evt.aggregateId);
+    const row = rows.get(keyOf(evt.tenant, evt.aggregateId));
     if (row) Object.assign(row, { state: data.committed ? "carried_out" : "failed", result: data });
   });
-  view.query("GetApproval", (data: { id: string }) => rows.get(data?.id) ?? null);
-  view.query("ListApprovals", (data: { state?: string }) => [...rows.values()].filter((r) => !data?.state || r.state === data.state));
+  view.query("GetApproval", (data: { id: string }, qry) => rows.get(keyOf(qry.tenant, data?.id)) ?? null);
+  view.query("ListApprovals", (data: { state?: string }, qry) =>
+    [...rows.entries()].filter(([k, r]) => k.startsWith(`${qry.tenant}|`) && (!data?.state || r.state === data.state)).map(([, r]) => r));
 
   const runner = d.reactor(`${name}-runner`);
-  runner.on("ApprovalGranted", async (data: { command: Held | null }, evt, ctx) => {
+  runner.on("ApprovalGranted", async (data: { command: Held | null; by?: string | null; requested_by?: string | null; tool?: string | null }, evt, ctx) => {
     const held = data.command;
     if (!held) return; // erased before it ran: nothing left to do
+    // As the person who asked for it (the agent worked for them); the approver is on record.
     const context = ctx.follow();
+    const attributes: Record<string, string> = { ...context.attributes, [`${name}.approval`]: evt.aggregateId };
+    if (data.by) attributes[`${name}.approved_by`] = data.by;
+    if (data.tool) attributes["mcp.tool"] = data.tool;
+    const sender = data.requested_by === undefined ? {} : { senderIdentity: data.requested_by ?? undefined };
     let result: { committed: boolean; code?: string; message?: string; position?: number };
     try {
-      const events = await ctx.submit({ ...held, context: { ...context, attributes: { ...context.attributes, [`${name}.approval`]: evt.aggregateId } } });
+      const events = await ctx.submit({ ...held, context: { ...context, ...sender, attributes } });
       result = { committed: true, ...(events.length ? { position: events.at(-1)!.position } : {}) };
     } catch (err) {
       if (!(err instanceof Rejected)) throw err;

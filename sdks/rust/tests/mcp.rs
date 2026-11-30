@@ -462,7 +462,8 @@ async fn an_agent_orders_over_mcp_recorded_once_refused_over_the_limit_approved_
     shop.read_model("orders")
         .on("OrderPlaced", move |data: Value, evt, ctx| {
             o.lock().unwrap().push(json!({ "id": evt.aggregate_id, "sku": data["sku"], "by": ctx.request.sender_identity,
-                "client": ctx.request.attributes.get("mcp.client") }));
+                "client": ctx.request.attributes.get("mcp.client"),
+                "approved_by": ctx.request.attributes.get("mcp.approved_by") }));
             async { Ok(()) }
         })
         .query("ListOrders", move |_: Value, _, _| {
@@ -677,6 +678,25 @@ async fn an_agent_orders_over_mcp_recorded_once_refused_over_the_limit_approved_
         .await
         .unwrap();
     assert_eq!(waiting.len(), 1);
+    // Another tenant sees none of them.
+    let elsewhere: Vec<Value> = kernable
+        .query(
+            Query::new("mcp", "ListApprovals")
+                .data(json!({}))
+                .tenant("other"),
+        )
+        .await
+        .unwrap();
+    assert!(elsewhere.is_empty(), "{elsewhere:?}");
+    let one: Value = kernable
+        .query(
+            Query::new("mcp", "GetApproval")
+                .data(json!({ "id": id }))
+                .tenant("other"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(one, Value::Null);
     let bob = RequestContext {
         sender_identity: "bob".into(),
         ..RequestContext::default()
@@ -709,12 +729,12 @@ async fn an_agent_orders_over_mcp_recorded_once_refused_over_the_limit_approved_
         (Some("carried_out"), Some("bob"), Some("ok for the copper")),
         "{status}"
     );
+    let placed = call("shop_ListOrders", json!({})).await["structuredContent"]["orders"].clone();
+    assert_eq!(placed.as_array().unwrap().len(), 2);
+    // Placed as the person the agent worked for; the approver on record.
     assert_eq!(
-        call("shop_ListOrders", json!({})).await["structuredContent"]["orders"]
-            .as_array()
-            .unwrap()
-            .len(),
-        2
+        (placed[1]["by"].as_str(), placed[1]["approved_by"].as_str()),
+        (Some("alice"), Some("bob"))
     );
     assert!(
         !approve(&kernable, &id, ApprovalOptions::new(bob.clone()))

@@ -51,7 +51,8 @@ def buying():
 
     @view.on("OrderPlaced")
     def _(data, evt, ctx):
-        orders[evt.aggregate_id] = {**data, "by": ctx.request.sender_identity, "client": ctx.request.attributes.get("mcp.client")}
+        orders[evt.aggregate_id] = {**data, "by": ctx.request.sender_identity, "client": ctx.request.attributes.get("mcp.client"),
+                                    "approved_by": ctx.request.attributes.get("mcp.approved_by")}
 
     view.query("ListOrders", lambda data: {"orders": [{"id": id, **o} for id, o in orders.items()]})
     shop.query("ListOrders").tool("The orders placed so far")
@@ -150,6 +151,9 @@ class McpTest(unittest.TestCase):
         pending = call("mcp_approval", {"approval_id": id})["structuredContent"]
         self.assertEqual((pending["state"], pending["requested_by"]), ("pending", "alice"))
         self.assertEqual(len(k.query("mcp", "ListApprovals", {"state": "pending"})), 1)
+        # Another tenant sees none of them.
+        self.assertEqual(k.query("mcp", "ListApprovals", {}, tenant="other"), [])
+        self.assertIsNone(k.query("mcp", "GetApproval", {"id": id}, tenant="other"))
 
         # A person approves: placed once, and the approval says how it went.
         self.assertTrue(approve(k, id, note="ok for the copper", context=RequestContext(sender_identity="bob")).committed)
@@ -160,7 +164,10 @@ class McpTest(unittest.TestCase):
                 break
             time.sleep(0.05)
         self.assertEqual((status_["state"], status_["decided_by"], status_["note"]), ("carried_out", "bob", "ok for the copper"), status_)
-        self.assertEqual([o["sku"] for o in call("shop_ListOrders", {})["structuredContent"]["orders"]], ["steel-4mm", "copper"])
+        orders = call("shop_ListOrders", {})["structuredContent"]["orders"]
+        self.assertEqual([o["sku"] for o in orders], ["steel-4mm", "copper"])
+        # Placed as the person the agent worked for; the approver on record.
+        self.assertEqual((orders[1]["by"], orders[1]["approved_by"]), ("alice", "bob"))
         self.assertFalse(approve(k, id, context=RequestContext(sender_identity="bob")).committed, "decided already")
 
         # Declined: never placed.
