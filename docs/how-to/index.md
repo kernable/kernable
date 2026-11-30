@@ -38,6 +38,7 @@ Short guides for tasks you meet once your application runs. They assume you know
 | [Keys per service, and changing a key](./keys) | You give each service its own key and grant, or you change, revoke or replace a key. |
 | [Mutual TLS with your own PKI](./tls) | You run over TCP with your own CA instead of development certificates. |
 | [Passwords and other secrets](./secrets) | A command carries a value that must never be stored. |
+| [AI agents over MCP](./mcp) | AI agents should call some of your commands and queries as tools, within your rules. |
 
 ## Data
 

@@ -301,7 +301,7 @@ ${nodeRows.join("\n")}
 // ---- TypeScript SDK ----
 
 function tsReference(): string {
-  const files = ["sdks/typescript/src/index.ts", "sdks/typescript/src/messages.ts", "sdks/typescript/src/store.ts", "sdks/typescript/src/process.ts"].map((f) => join(ROOT, f));
+  const files = ["sdks/typescript/src/index.ts", "sdks/typescript/src/messages.ts", "sdks/typescript/src/store.ts", "sdks/typescript/src/process.ts", "sdks/typescript/src/mcp.ts"].map((f) => join(ROOT, f));
   const program = ts.createProgram(files, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.NodeNext, allowImportingTsExtensions: true, noEmit: true });
   const checker = program.getTypeChecker();
   const doc = (node: ts.Node) => ts.getJSDocCommentsAndTags(node).filter(ts.isJSDoc).map((d) => ts.getTextOfJSDocComment(d.comment) ?? "").join("\n").trim();
@@ -395,7 +395,7 @@ In a real service, the worker and the read model run as one app, \`await kernabl
 
 ## How this page is ordered
 
-The items are generated from the TSDoc in \`sdks/typescript/src\`, in source order: errors (\`Rejected\`, \`NotSettled\`), what handlers get (\`RequestContext\`, \`CommandContext\`, \`QueryContext\`, \`ListenerContext\`, \`StoredEvent\`, \`Outcome\`), the definitions (\`domain()\`, [\`Domain\`](#domain), [\`Aggregate\`](#aggregate), \`EventSchema\`, \`CommandSchema\`), the client ([\`Kernable\`](#kernable), [\`App\`](#app), \`Data\`, \`Cache\`, \`Subscription\`), the processes ([\`Listener\`](#listener), \`ListenerHandle\`, \`Worker\`), and the read model [\`Store\`](#store). Each item lists its public members with their signatures; an interface named \`...Options\` holds the options of the method or class it is named after (\`SubmitOptions\` for \`Kernable.submit\`, \`ListenerOptions\` for \`Domain.readModel\` and \`Domain.reactor\`).
+The items are generated from the TSDoc in \`sdks/typescript/src\`, in source order: errors (\`Rejected\`, \`NotSettled\`), what handlers get (\`RequestContext\`, \`CommandContext\`, \`QueryContext\`, \`ListenerContext\`, \`StoredEvent\`, \`Outcome\`), the definitions (\`domain()\`, [\`Domain\`](#domain), [\`Aggregate\`](#aggregate), \`EventSchema\`, \`CommandSchema\`), the client ([\`Kernable\`](#kernable), [\`App\`](#app), \`Data\`, \`Cache\`, \`Subscription\`), the processes ([\`Listener\`](#listener), \`ListenerHandle\`, \`Worker\`), the read model [\`Store\`](#store), and MCP for AI agents (\`ToolOptions\`, \`McpOptions\`, \`McpServer\`, \`approvalsDomain()\`, \`approve()\`; see [AI agents over MCP](../how-to/mcp)). Each item lists its public members with their signatures; an interface named \`...Options\` holds the options of the method or class it is named after (\`SubmitOptions\` for \`Kernable.submit\`, \`ListenerOptions\` for \`Domain.readModel\` and \`Domain.reactor\`).
 
 The concepts behind the terms used here: [Event sourcing](../concepts/event-sourcing) (aggregates, commands, events), [Order and consistency](../concepts/ordering) (settled and committed, order, which listeners count, dynamic and live listeners), [Queries and middleware](../concepts/queries-and-middleware), [Data over time](../concepts/data) (event versions and upcasts, the vault, stores) and [Trust](../concepts/trust) (keys and grants).
 

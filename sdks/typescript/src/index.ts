@@ -57,15 +57,18 @@ import {
 } from "./signing.ts";
 import {
   Command, Event, Query, bind, boundOrThrow, dataOf, typeOf as messageType,
-  type AnswerOf, type CommandClass, type EventClass, type Fields, type MessageStatics, type QueryClass, type QueryTarget,
+  type AnswerOf, type CommandClass, type EventClass, type Fields, type MessageStatics, type QueryClass, type QueryTarget, type ToolOptions,
 } from "./messages.ts";
+import { McpServer, approvalsDomain, mcpSettings, toolsOf, type McpOptions } from "./mcp.ts";
 import { Store } from "./store.ts";
 import { ProcessBuilder, type ProcessModel, type ProcessVersion } from "./process.ts";
 
 export { Key } from "./signing.ts";
 export { Store } from "./store.ts";
 export { Command, Event, Query } from "./messages.ts";
-export type { AnswerOf, CommandClass, EventClass, Fields, PersonalFields, QueryClass, QueryTarget, SubjectOf } from "./messages.ts";
+export type { AnswerOf, CommandClass, EventClass, Fields, JsonSchema, Once, PersonalFields, QueryClass, QueryTarget, SubjectOf, ToolOptions } from "./messages.ts";
+export { APPROVAL_TOOL, MCP_VERSIONS, McpServer, approvalsDomain, approve, checkSchema, decline, mcpSettings, toolsOf } from "./mcp.ts";
+export type { ApprovalRow, McpOptions, McpSettings, McpTool } from "./mcp.ts";
 export { ProcessBuilder, value } from "./process.ts";
 export type {
   CancelOnOptions, CommandStepOptions, DecideCase, DecideOptions, Duration, Literal, Mapping, ProcessModel, ProcessStep, ProcessVersion,
@@ -570,13 +573,15 @@ function declareEvent(domain: string, events: Map<string, EventSchema>, cls: Eve
 function declareCommand(domain: string, aggregateType: string, events: Map<string, EventSchema>, commands: Map<string, CommandSchema>, cls: CommandClass<unknown>): string {
   const type = messageType(cls);
   bind(cls, { domain, aggregateType, schemas: schemasOf(domain, events, commands) });
+  const statics = cls as MessageStatics;
   if (!commands.has(type)) {
-    const statics = cls as MessageStatics;
     const def = new CommandSchema(type);
     for (const p of statics.personal ?? []) def.personal([...p.fields], p.subject);
     if (statics.secret?.length) def.secret([...statics.secret]);
     commands.set(type, def);
   }
+  const def = commands.get(type)!;
+  if (statics.tool && !def.toolOf) def.tool(statics.tool);
   return type;
 }
 
@@ -818,6 +823,19 @@ export class CommandSchema {
     this.vault.secret.push(...fields);
     return this;
   }
+
+  /** How it is offered to AI agents as an MCP tool, if at all; see `tool`. */
+  toolOf?: ToolOptions;
+
+  /**
+   * Offers the command to AI agents as an MCP tool, described for the model (see `ToolOptions`):
+   * served when the app's MCP is on (`AppOptions.mcp`). Command classes declare it as
+   * `static tool` instead.
+   */
+  tool<D = any>(options: ToolOptions<D>): this {
+    this.toolOf = options;
+    return this;
+  }
 }
 
 /**
@@ -847,6 +865,18 @@ export class QuerySchema {
    */
   target(aggregateType: string, field: string): this {
     this.targetOf = { aggregateType, field };
+    return this;
+  }
+
+  /** How it is offered to AI agents as an MCP tool, if at all; see `tool`. */
+  toolOf?: ToolOptions;
+
+  /**
+   * Offers the query to AI agents as a read-only MCP tool, described for the model (see
+   * `ToolOptions`; `output` describes the answer). Query classes declare it as `static tool`.
+   */
+  tool<D = any>(options: ToolOptions<D>): this {
+    this.toolOf = options;
     return this;
   }
 }
@@ -1012,11 +1042,12 @@ export class Domain {
 
   /**
    * Declares which fields of `type` commands (unqualified) the vault keeps: returns the
-   * `CommandSchema` to chain `personal` and `secret` on. Only needed for commands with such
-   * fields. Clients that submit them need the domain: `kernable.use(domain)`.
+   * `CommandSchema` to chain `personal`, `secret` and `tool` on. Only needed for commands with
+   * such fields or a tool. Clients that submit them need the domain: `kernable.use(domain)`.
+   * Declared already, it returns that declaration.
    */
   command(type: string): CommandSchema {
-    const def = new CommandSchema(type);
+    const def = this.commands.get(type) ?? new CommandSchema(type);
     this.commands.set(type, def);
     return def;
   }
@@ -1027,7 +1058,7 @@ export class Domain {
    * queries by name need the domain: `kernable.use(domain)`.
    */
   query(type: string): QuerySchema {
-    const def = new QuerySchema(type);
+    const def = this.queries.get(type) ?? new QuerySchema(type);
     this.queries.set(type, def);
     return def;
   }
@@ -1461,9 +1492,12 @@ export class App {
   private readonly processes: ProcessBuilder[];
   /** Hands `run()`'s registration to `ready`. */
   private registering!: (done: Promise<void>) => void;
+  /** The MCP server, when the app's MCP is on (`AppOptions.mcp`). */
+  readonly mcp?: McpServer;
 
-  constructor(kernable: Kernable, log: Log, domains: Domain[], manifest: Manifest, worker: Worker | undefined, listeners: ListenerHandle[]) {
+  constructor(kernable: Kernable, log: Log, domains: Domain[], manifest: Manifest, worker: Worker | undefined, listeners: ListenerHandle[], mcp?: McpServer) {
     this.kernable = kernable;
+    this.mcp = mcp;
     this.log = log;
     this.domains = new Set(domains.map((d) => d.name));
     this.processes = domains.flatMap((d) => d.processes);
@@ -1503,6 +1537,11 @@ export class App {
     }
     if (this.worker) this.worker.announce = false;
     for (const l of this.listeners) l.announce = false;
+    if (this.mcp) {
+      // stdio: the agent that started the app is gone once its input ends.
+      this.mcp.onClosed = () => this.stop();
+      await this.mcp.start();
+    }
     const running = Promise.all([this.worker?.run(options), ...this.listeners.map((l) => l.run())]);
     const switched = applied ? Promise.resolve(true) : this.switchLater();
     switched.then((yes) => yes && this.servingNow());
@@ -1569,6 +1608,7 @@ export class App {
       log.style(1, ["kernable", [m.service, meta.version].filter(Boolean).join(" "), meta.description].filter(Boolean).join(" · ")),
       `  ${"kernel".padEnd(10)}  ${log.peer}`,
       `  ${"membership".padEnd(10)}  applied: ${listed.join(", ")}`,
+      ...(this.mcp ? [`  ${"mcp".padEnd(10)}  ${this.mcp.where} · ${this.mcp.tools.length} tool${this.mcp.tools.length === 1 ? "" : "s"}`] : []),
       "",
     ];
     for (const [kind, name, details] of rows) {
@@ -1585,6 +1625,7 @@ export class App {
     this.stopped = true;
     this.worker?.stop();
     for (const l of this.listeners) l.stop();
+    this.mcp?.stop();
   }
 }
 
@@ -1697,6 +1738,12 @@ export interface AppOptions {
    * `KERNABLE_SWITCH`, else `"caught-up"`.
    */
   switch?: Switch;
+  /**
+   * Offers the commands and queries declared with a tool to AI agents over MCP (see
+   * `McpOptions`): off unless `enabled` or `KERNABLE_MCP` switches it on. `run()` serves it
+   * alongside the workers and listeners.
+   */
+  mcp?: McpOptions;
 }
 
 /**
@@ -2095,15 +2142,27 @@ export class Kernable {
   app(options: AppOptions): App {
     const service = options.service ?? this.service;
     if (!service) throw new Error("an app needs a service: set `service` in the app or the options");
-    const aggregates = options.domains.flatMap((d) => d.aggregates);
-    const listeners = options.domains.flatMap((d) => d.listeners);
+    // MCP on: its tools, checked now so a bad declaration fails at the start, and the approvals'
+    // domain when a tool asks for approval.
+    const mcp = mcpSettings(options.mcp);
+    let domains = options.domains;
+    let server: McpServer | undefined;
+    if (mcp) {
+      const approvals = mcp.options.approvals ?? "mcp";
+      const tools = toolsOf(domains, approvals);
+      if (tools.some((t) => t.def.approval) && !domains.some((d) => d.name === approvals)) domains = [...domains, approvalsDomain(approvals)];
+      this.use(...domains);
+      server = new McpServer(this, mcp, tools, mcp.options.name ?? service, options.version ?? "0");
+    }
+    const aggregates = domains.flatMap((d) => d.aggregates);
+    const listeners = domains.flatMap((d) => d.listeners);
     const durable = listeners.filter((l) => !l.options.live);
     const manifest: Manifest = {
       service,
       workers: aggregates,
       listeners: durable.filter((l) => l.middlewares.size === 0),
       middlewares: durable.filter((l) => l.middlewares.size > 0),
-      processes: options.domains.flatMap((d) => d.processes),
+      processes: domains.flatMap((d) => d.processes),
       metadata: {
         ...(options.version === undefined ? {} : { version: options.version }),
         ...(options.description === undefined ? {} : { description: options.description }),
@@ -2114,7 +2173,7 @@ export class Kernable {
     };
     const worker = aggregates.length ? new Worker(this.clients, this.key, aggregates, this.log, service, this.deployment) : undefined;
     const handles = listeners.map((l) => new ListenerHandle(this, this.clients, this.key, l, this.log, service, this.deployment));
-    return new App(this, this.log, options.domains, manifest, worker, handles);
+    return new App(this, this.log, domains, manifest, worker, handles, server);
   }
 
   /**
@@ -2920,8 +2979,9 @@ export class Listener {
       bind(query, { domain: this.domain.name, schemas: this.domain });
       queryType = messageType(query);
       // Its target counts also when the query is asked by name, by clients that `use` the domain.
-      const target = (query as MessageStatics).target;
+      const { target, tool } = query as MessageStatics;
       if (target && !this.domain.queries.has(queryType)) this.domain.queries.set(queryType, new QuerySchema(queryType).target(target.aggregateType, target.field));
+      if (tool && !this.domain.queries.get(queryType)?.toolOf) this.domain.query(queryType).tool(tool);
     }
     if (!UNQUALIFIED.test(queryType) && !/^[A-Za-z][A-Za-z0-9_-]*\.[^.*]+$/.test(queryType)) {
       throw new Error(`answer a query type (Query) or a qualified one (domain.Query), not ${JSON.stringify(queryType)}`);

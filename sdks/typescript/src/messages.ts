@@ -105,6 +105,75 @@ export interface MessageStatics {
    * (`{ aggregateType: "order", field: "id" }`); an unqualified type is of the query's domain.
    */
   target?: QueryTarget;
+  /** Commands and queries: offered to AI agents as an MCP tool, with this description (see `ToolOptions`). */
+  tool?: ToolOptions;
+}
+
+/** A JSON Schema, as a plain object: how an MCP tool describes its input (and a query's answer). */
+export type JsonSchema = Record<string, unknown>;
+
+/**
+ * How an MCP tool keeps a command from running twice when an AI model calls it again (after a
+ * timeout, say):
+ *
+ * - `field`: the tool's input gets a `request_id` the model is told to reuse when it retries the
+ *   same request; the same `request_id` is the same command (the default for commands);
+ * - `args`: the same arguments on the same day (UTC) are the same command: two equal calls are one;
+ * - `none`: every call is a new command (queries are always `none`).
+ */
+export type Once = "field" | "args" | "none";
+
+/**
+ * A command or query offered to AI agents as an MCP tool (`AppOptions.mcp`), declared on the
+ * domain (`shop.command("Order").tool({...})`) or on the class (`static tool = {...}`). Only what
+ * is declared is offered.
+ *
+ * ```ts
+ * shop.command("Order").tool({
+ *   description: "Orders material from a supplier",
+ *   input: { type: "object", properties: { sku: { type: "string" }, qty: { type: "integer", minimum: 1 },
+ *            euros: { type: "number" } }, required: ["sku", "qty", "euros"] },
+ *   approval: (input) => input.euros > 1000 && "orders over €1,000 need a person's approval",
+ * });
+ * ```
+ */
+export interface ToolOptions<D = any> {
+  /** What the tool does, for the model: when to use it, what it changes. */
+  description: string;
+  /** A short name for people (clients show it). */
+  title?: string;
+  /** The tool's name; default `<domain>_<type>` (`shop_Order`). Letters, digits, `_` and `-`, up to 64. */
+  name?: string;
+  /**
+   * The input as a JSON Schema of an object (default: no input). The SDK checks a call against
+   * it before anything is sent: `type`, `properties`, `required`, `additionalProperties`, `enum`,
+   * `const`, `minimum`, `maximum`, `minLength`, `maxLength`, `pattern`, `items`, `minItems`,
+   * `maxItems`; other keywords are passed on to the model but not checked.
+   */
+  input?: JsonSchema;
+  /** Queries: the answer as a JSON Schema of an object, for the model. */
+  output?: JsonSchema;
+  /** Commands: how a retried call stays one command (see `Once`); default `field`. */
+  once?: Once;
+  /** Commands: the aggregate type, if more than one of the domain's aggregates handles the command. */
+  aggregate?: string;
+  /**
+   * Commands: which aggregate: the input field that holds its ID, or a function of the input.
+   * Default: the input's `id`, if the schema has one; else a new aggregate whose ID comes from
+   * the command's ID, so a retried call reaches the same one.
+   */
+  aggregateId?: string | ((input: D) => string);
+  /**
+   * Commands: when a person must approve the call first. Return a reason (or `true`) to hold it:
+   * the tool answers "needs approval" with an ID, the model can ask how it stands
+   * (`mcp_approval`), and the command runs once a person approves it in your application
+   * (`approve`). Return `false` (or nothing) to run it at once. It decides before the command
+   * runs: hold only what a person may allow, and leave what the command refuses anyway (an
+   * amount over every limit) to run at once, so the model hears the refusal right away.
+   */
+  approval?: (input: D) => boolean | string | undefined | null;
+  /** Commands: the tool may destroy or overwrite something (a hint for clients, default false). */
+  destructive?: boolean;
 }
 
 /** The aggregate a query is about: its type, and the field of the query's data with its ID. */

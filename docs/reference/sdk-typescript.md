@@ -57,7 +57,7 @@ In a real service, the worker and the read model run as one app, `await kernable
 
 ## How this page is ordered
 
-The items are generated from the TSDoc in `sdks/typescript/src`, in source order: errors (`Rejected`, `NotSettled`), what handlers get (`RequestContext`, `CommandContext`, `QueryContext`, `ListenerContext`, `StoredEvent`, `Outcome`), the definitions (`domain()`, [`Domain`](#domain), [`Aggregate`](#aggregate), `EventSchema`, `CommandSchema`), the client ([`Kernable`](#kernable), [`App`](#app), `Data`, `Cache`, `Subscription`), the processes ([`Listener`](#listener), `ListenerHandle`, `Worker`), and the read model [`Store`](#store). Each item lists its public members with their signatures; an interface named `...Options` holds the options of the method or class it is named after (`SubmitOptions` for `Kernable.submit`, `ListenerOptions` for `Domain.readModel` and `Domain.reactor`).
+The items are generated from the TSDoc in `sdks/typescript/src`, in source order: errors (`Rejected`, `NotSettled`), what handlers get (`RequestContext`, `CommandContext`, `QueryContext`, `ListenerContext`, `StoredEvent`, `Outcome`), the definitions (`domain()`, [`Domain`](#domain), [`Aggregate`](#aggregate), `EventSchema`, `CommandSchema`), the client ([`Kernable`](#kernable), [`App`](#app), `Data`, `Cache`, `Subscription`), the processes ([`Listener`](#listener), `ListenerHandle`, `Worker`), the read model [`Store`](#store), and MCP for AI agents (`ToolOptions`, `McpOptions`, `McpServer`, `approvalsDomain()`, `approve()`; see [AI agents over MCP](../how-to/mcp)). Each item lists its public members with their signatures; an interface named `...Options` holds the options of the method or class it is named after (`SubmitOptions` for `Kernable.submit`, `ListenerOptions` for `Domain.readModel` and `Domain.reactor`).
 
 The concepts behind the terms used here: [Event sourcing](../concepts/event-sourcing) (aggregates, commands, events), [Order and consistency](../concepts/ordering) (settled and committed, order, which listeners count, dynamic and live listeners), [Queries and middleware](../concepts/queries-and-middleware), [Data over time](../concepts/data) (event versions and upcasts, the vault, stores) and [Trust](../concepts/trust) (keys and grants).
 
@@ -471,6 +471,8 @@ identityDomain.command("Register").personal(["name", "email"], (_d, id) => id).s
 - `readonly vault = new VaultFields()`: The fields kept in the vault; see `personal` and `secret`.
 - `personal<D = any>(fields: string[], subject: (data: D, aggregateId: string) => string): this`: Keeps these top-level fields in the vault as personal data of `subject`; see `EventSchema.personal`.
 - `secret(fields: string[]): this`: Keeps these top-level fields (passwords, one-time tokens) in the vault only until the command completed. The handler gets them in clear; the stored command keeps a reference.
+- `toolOf?: ToolOptions`: How it is offered to AI agents as an MCP tool, if at all; see `tool`.
+- `tool<D = any>(options: ToolOptions<D>): this`: Offers the command to AI agents as an MCP tool, described for the model (see `ToolOptions`): served when the app's MCP is on (`AppOptions.mcp`). Command classes declare it as `static tool` instead.
 
 ### QuerySchema
 
@@ -484,6 +486,8 @@ shopDomain.query("GetOrder").target("order", "id"); // GetOrder { id: "o-17" } i
 - `readonly type: string`: The query type within its domain, unqualified.
 - `targetOf?: QueryTarget`: The aggregate the query is about; see `target`.
 - `target(aggregateType: string, field: string): this`: The query is about one aggregate of `aggregateType` (`order`, or qualified `shop.order`), whose ID is in the data's `field`. The SDK sends it with the query, signed, and a middleware decides on it as on a command's aggregate. Clients that ask it need the domain: `kernable.use(domain)`.
+- `toolOf?: ToolOptions`: How it is offered to AI agents as an MCP tool, if at all; see `tool`.
+- `tool<D = any>(options: ToolOptions<D>): this`: Offers the query to AI agents as a read-only MCP tool, described for the model (see `ToolOptions`; `output` describes the answer). Query classes declare it as `static tool`.
 
 ### Domain
 
@@ -514,7 +518,7 @@ const mailer = shopDomain.reactor("mailer");
 - `event(type: string, schema: number): EventSchema`: Declares the payload format of `type` events (unqualified): this domain writes them at version `schema` (from 1), with an `upcast` per older version, and may keep fields in the vault (`personal`) or erase a subject (`erases`). Returns the `EventSchema` to chain on. Types not declared are at version 1. The domain's aggregates and listeners use it; listeners of other domains get it with `use(domain)`. Throws for a qualified type or a version below 1.
 - `event(...classes: EventClass<unknown>[]): void`: Declares event classes of this domain (their statics: `version`, `upcasts`, `personal`, `erases`), e.g. in a process that only reads them. An aggregate's `apply` declares them too.
 - `event(type: string | EventClass<unknown>, ...rest: (number | EventClass<unknown>)[]): EventSchema | void`
-- `command(type: string): CommandSchema`: Declares which fields of `type` commands (unqualified) the vault keeps: returns the `CommandSchema` to chain `personal` and `secret` on. Only needed for commands with such fields. Clients that submit them need the domain: `kernable.use(domain)`.
+- `command(type: string): CommandSchema`: Declares which fields of `type` commands (unqualified) the vault keeps: returns the `CommandSchema` to chain `personal`, `secret` and `tool` on. Only needed for commands with such fields or a tool. Clients that submit them need the domain: `kernable.use(domain)`. Declared already, it returns that declaration.
 - `query(type: string): QuerySchema`: Declares what `type` queries (unqualified) are about: returns the `QuerySchema` to chain `target` on. Query classes declare it as `static target` instead. Clients that ask such queries by name need the domain: `kernable.use(domain)`.
 - `aggregate<S>(name: string, initial: S, options?: AggregateOptions): Aggregate<S>`: Defines an aggregate type `name` (`cart`) of this domain, with the state `initial` every aggregate of it starts from: `shopDomain.aggregate("cart", { items: 0 })`. Add its event appliers and command handlers with `apply` and `command`; run it with `kernable.worker(cart)` or `kernable.app`. `options`: snapshots, see `AggregateOptions`. Throws if the domain has an aggregate `name` already.
 - `readModel(name: string, options: ListenerOptions = {}): Listener`: Defines a read model named `name`: a listener that builds a view from events (`on`) and answers queries from it (`query`). Without a store it is kept in memory and rebuilt from the first event on every start (defaults: order 0, start 0); with `options.store` it continues where it left off. `options` override the defaults, see `ListenerOptions`. Run it with `kernable.listener(definition)` or `kernable.app`. Throws if the domain has a listener `name` already.
@@ -600,6 +604,7 @@ await app.run(); // until app.stop()
 - `readonly manifest: Manifest`: The membership `run()` applies.
 - `readonly worker?: Worker`: The worker of all the app's aggregates; none if its domains define no aggregate.
 - `readonly listeners: ListenerHandle[]`: One handle per read model and reactor of the app's domains, live ones included.
+- `readonly mcp?: McpServer`: The MCP server, when the app's MCP is on (`AppOptions.mcp`).
 - `async run(options: WorkerOptions = {}): Promise<void>`: Applies the membership (see `Kernable.apply`; the key needs `manage` for the service), then runs the worker and the listeners until `stop()`, reconnecting when a connection drops. `options` go to the worker. If another deployment serves the service, the kernel switches to this one only as `AppOptions.switch` says: until then the app runs beside it (workers idle, read models building) and applies its membership again every second. Once all are connected and it serves, it registers the domains' processes (see `Kernable.registerProcess`; the key needs `process` for each, and `submit` for their commands) and prints an overview of the app on stderr (unless `KERNABLE_LOG` is below `info`). Rejects if the kernel refuses the membership for another reason than the switch, or if a process cannot be registered (an invalid model, a missing grant): it stops the app then, so the deploy fails.
 - `stop(): void`: Stops the worker and every listener of the app, so `run()` resolves.
 
@@ -664,6 +669,7 @@ An app: one service made of whole domains, for `Kernable.app`. `version`, `descr
 - `metadata?: Record<string, string>`: More metadata.
 - `domains: Domain[]`: Every aggregate, read model and reactor defined on them runs in this app; their processes are registered.
 - `switch?: Switch`: When the app's deployment takes the service over from another one that serves it (see `Switch`): by default once its read models have caught up, if the deployment never served before; meanwhile it runs beside the serving deployment, its workers idle and its read models building. One that served before (an older deployment's app restarting) runs beside until an operator rolls back. Default: `KERNABLE_SWITCH`, else `"caught-up"`.
+- `mcp?: McpOptions`: Offers the commands and queries declared with a tool to AI agents over MCP (see `McpOptions`): off unless `enabled` or `KERNABLE_MCP` switches it on. `run()` serves it alongside the workers and listeners.
 
 ### Options
 
@@ -1084,6 +1090,55 @@ The statics a message class may declare.
 - `erases?: (data: any, aggregateId: string) => string`
 - `secret?: readonly string[]`
 - `target?: QueryTarget`: Queries: the aggregate a query is about, the field of its data that holds the aggregate's ID (`{ aggregateType: "order", field: "id" }`); an unqualified type is of the query's domain.
+- `tool?: ToolOptions`: Commands and queries: offered to AI agents as an MCP tool, with this description (see `ToolOptions`).
+
+### JsonSchema
+
+```ts
+export type JsonSchema = Record<string, unknown>;
+```
+
+A JSON Schema, as a plain object: how an MCP tool describes its input (and a query's answer).
+
+### Once
+
+```ts
+export type Once = "field" | "args" | "none";
+```
+
+How an MCP tool keeps a command from running twice when an AI model calls it again (after a
+timeout, say):
+
+- `field`: the tool's input gets a `request_id` the model is told to reuse when it retries the
+  same request; the same `request_id` is the same command (the default for commands);
+- `args`: the same arguments on the same day (UTC) are the same command: two equal calls are one;
+- `none`: every call is a new command (queries are always `none`).
+
+### ToolOptions
+
+A command or query offered to AI agents as an MCP tool (`AppOptions.mcp`), declared on the
+domain (`shop.command("Order").tool({...})`) or on the class (`static tool = {...}`). Only what
+is declared is offered.
+
+```ts
+shop.command("Order").tool({
+  description: "Orders material from a supplier",
+  input: { type: "object", properties: { sku: { type: "string" }, qty: { type: "integer", minimum: 1 },
+           euros: { type: "number" } }, required: ["sku", "qty", "euros"] },
+  approval: (input) => input.euros > 1000 && "orders over €1,000 need a person's approval",
+});
+```
+
+- `description: string`: What the tool does, for the model: when to use it, what it changes.
+- `title?: string`: A short name for people (clients show it).
+- `name?: string`: The tool's name; default `<domain>_<type>` (`shop_Order`). Letters, digits, `_` and `-`, up to 64.
+- `input?: JsonSchema`: The input as a JSON Schema of an object (default: no input). The SDK checks a call against it before anything is sent: `type`, `properties`, `required`, `additionalProperties`, `enum`, `const`, `minimum`, `maximum`, `minLength`, `maxLength`, `pattern`, `items`, `minItems`, `maxItems`; other keywords are passed on to the model but not checked.
+- `output?: JsonSchema`: Queries: the answer as a JSON Schema of an object, for the model.
+- `once?: Once`: Commands: how a retried call stays one command (see `Once`); default `field`.
+- `aggregate?: string`: Commands: the aggregate type, if more than one of the domain's aggregates handles the command.
+- `aggregateId?: string | ((input: D) => string)`: Commands: which aggregate: the input field that holds its ID, or a function of the input. Default: the input's `id`, if the schema has one; else a new aggregate whose ID comes from the command's ID, so a retried call reaches the same one.
+- `approval?: (input: D) => boolean | string | undefined | null`: Commands: when a person must approve the call first. Return a reason (or `true`) to hold it: the tool answers "needs approval" with an ID, the model can ask how it stands (`mcp_approval`), and the command runs once a person approves it in your application (`approve`). Return `false` (or nothing) to run it at once. It decides before the command runs: hold only what a person may allow, and leave what the command refuses anyway (an amount over every limit) to run at once, so the model hears the refusal right away.
+- `destructive?: boolean`: Commands: the tool may destroy or overwrite something (a hint for clients, default false).
 
 ### QueryTarget
 
@@ -1380,3 +1435,133 @@ export const fulfilment = shop.process("fulfilment")
 `export function durationMs(duration: string, fail: (reason: string) => never = (r) => { throw new Error(r); }): number`
 
 `30s`, `15m`, `12h`, `3d` in ms; `fail` with the reason otherwise.
+
+### McpOptions
+
+MCP for an app (`AppOptions.mcp`): off by default. `KERNABLE_MCP` overrides `enabled`,
+`transport`, `host` and `port`: `off`, `on`, `stdio`, `http`, `http:<port>` or
+`http:<host>:<port>`, so operations switch it per environment without a code change.
+
+```ts
+kernable.app({ domains: [shop], mcp: { enabled: true, transport: "http", port: 7700,
+  authenticate: async (req) => ({ senderIdentity: await whoIs(req.headers.authorization) }) } });
+```
+
+Every call is a normal command or query, signed with the app's key; the agent's client is
+recorded in its context's `attributes` (`mcp.client`, `mcp.tool`), the person in
+`senderIdentity`, so middleware decides as for any request.
+
+- `enabled?: boolean`: Serve the app's tools (default false).
+- `transport?: "stdio" | "http"`: `stdio` (the agent starts the app and talks over stdin/stdout) or `http` (default).
+- `port?: number`: HTTP: the port (default 7700).
+- `host?: string`: HTTP: the address to listen on (default `127.0.0.1`).
+- `path?: string`: HTTP: the endpoint's path (default `/mcp`).
+- `name?: string`: The server's name for clients (default: the app's service).
+- `instructions?: string`: What the model should know about the tools as a whole.
+- `context?: RequestContext`: The request context of every call: with stdio, the person the agent works for (`senderIdentity`).
+- `authenticate?: (req: IncomingMessage) => RequestContext | undefined | null | Promise<RequestContext | undefined | null>`: HTTP: who the person is, from the request (its `Authorization` header, say): their request context, merged over `context`. Return nothing or throw to refuse the request (401). Without it, every HTTP request runs with `context` alone.
+- `origins?: string[]`: HTTP: browser origins allowed to call (the `Origin` header); requests from any other are refused. Default: none.
+- `approvals?: string`: The domain of the approvals (`ToolOptions.approval`), default `mcp`.
+
+### McpSettings
+
+`McpOptions` with `KERNABLE_MCP` applied; undefined when off.
+
+- `transport: "stdio" | "http"`
+- `host: string`
+- `port: number`
+- `path: string`
+- `options: McpOptions`
+
+### mcpSettings()
+
+`export function mcpSettings(options: McpOptions | undefined, env = process.env.KERNABLE_MCP): McpSettings | undefined`
+
+Reads `KERNABLE_MCP` over the app's options: the settings, or undefined when MCP is off.
+
+### McpTool
+
+A tool as offered: its MCP description and what it runs.
+
+- `name: string`
+- `title?: string`
+- `description: string`
+- `inputSchema: JsonSchema`
+- `outputSchema?: JsonSchema`
+- `annotations: Record<string, unknown>`
+- `kind: "command" | "query" | "approval"`
+- `domain: string`
+- `type: string`
+- `aggregateType?: string`
+- `once: Once`
+- `def: ToolOptions`
+
+### toolsOf()
+
+`export function toolsOf(domains: Domain[], approvals = "mcp"): McpTool[]`
+
+The tools the domains declare, checked: unique names, a known aggregate for each command.
+
+### checkSchema()
+
+`export function checkSchema(value: unknown, schema: JsonSchema, at = "input"): string[]`
+
+What is wrong with `value` against `schema` (the keywords `ToolOptions.input` lists); empty when nothing.
+
+### commandIdOf()
+
+`export function commandIdOf(tool: McpTool, args: Record<string, unknown>, now = Date.now()): string`
+
+The command ID of a tool call: the same for a retried call (`once`), else new.
+
+### McpServer
+
+The protocol: answers JSON-RPC messages with the app's tools. One per app; transports call `handle`.
+
+- `readonly tools: McpTool[]`
+- `onClosed?: () => void`: Called when stdin ends (the agent is gone): the app stops.
+- `get where(): string`: Where it serves, for the app's overview.
+- `async start(): Promise<void>`: Starts the transport. HTTP: resolves once listening (rejects if the port is taken).
+- `stop(): void`: Stops the HTTP server (stdio ends with the process).
+- `async handle(message: Message, caller: Caller): Promise<Reply | undefined>`: Answers one JSON-RPC message; nothing for a notification or a response.
+- `async call(tool: McpTool, args: Record<string, unknown>, caller: Caller): Promise<ToolResult>`: Runs a tool: checks the input, then submits the command (or holds it for approval) or asks the query.
+
+### ApprovalRow
+
+An approval as `GetApproval` answers it (and `mcp_approval` tells the model).
+
+- `id: string`
+- `state: "pending" | "approved" | "declined" | "carried_out" | "failed"`
+- `tool: string`
+- `reason: string`
+- `requested_by: string | null`
+- `requested_at: string`
+- `decided_by: string | null`
+- `note: string | null`
+- `result: { committed: boolean; code?: string; message?: string; position?: number } | null`: Once carried out: committed, or the command's rejection.
+
+### approvalsDomain()
+
+`export function approvalsDomain(name = "mcp"): Domain`
+
+The approvals of an app's MCP tools (`ToolOptions.approval`), as a domain of their own
+(default `mcp`): the aggregate `approval` (`Request`, `Approve`, `Decline`, `Finish`), the
+read model `<domain>-approvals` (`GetApproval { id }`, `ListApprovals { state? }`) and the
+reactor `<domain>-runner`, which carries out an approved command (with its own command ID, so
+once) and records how it went. `Kernable.app` adds it when a tool asks for approval. The held
+command's data is kept in the vault and erased once it is carried out or declined: the command
+itself then holds it. Your middleware decides who may approve (`<domain>.Approve`).
+
+### approve()
+
+`export function approve(kernable: Kernable, id: string, options: { note?: string; context?: RequestContext; domain?: string } = {}): Promise<Outcome>`
+
+A person approves a held tool call (`ToolOptions.approval`): the command then runs. `context`
+names the person (`senderIdentity`); your middleware decides who may. Returns the outcome of
+recording the approval (rejected `decided` if it was decided already).
+
+### decline()
+
+`export function decline(kernable: Kernable, id: string, options: { note?: string; context?: RequestContext; domain?: string } = {}): Promise<Outcome>`
+
+A person declines a held tool call: it never runs. See `approve`.

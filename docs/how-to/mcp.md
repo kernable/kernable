@@ -1,0 +1,151 @@
+# AI agents over MCP
+
+AI agents (Claude, ChatGPT, agent frameworks) call tools over the Model Context Protocol (MCP).
+Your app can offer some of its commands and queries as such tools: the agent proposes an action,
+and kernable runs it as an ordinary command, through your grants, middleware and business rules,
+recorded and signed. The model may be wrong; your rules still hold.
+
+MCP is built into the SDK and **off until you switch it on**. Only the commands and queries you
+describe as tools are offered.
+
+## Describe the tools
+
+Describe each command or query for the model: what it does, and its input as a JSON Schema.
+
+::: code-group
+```ts [TypeScript]
+const shop = domain("shop");
+shop.aggregate("order", { placed: false }).command("Place", (s, data: { sku: string; qty: number; euros: number }) => {
+  if (data.euros > 5000) throw new Rejected("orders over €5,000 are not allowed", "limit_exceeded");
+  return [{ type: "OrderPlaced", data }];
+});
+
+shop.command("Place").tool({
+  description: "Orders material from the supplier. Up to €1,000 at once, up to €5,000 with a person's approval.",
+  input: {
+    type: "object",
+    properties: { sku: { type: "string" }, qty: { type: "integer", minimum: 1 }, euros: { type: "number", minimum: 0 } },
+    required: ["sku", "qty", "euros"],
+    additionalProperties: false,
+  },
+  approval: (i: { euros: number }) => i.euros > 1000 && i.euros <= 5000 && "orders over €1,000 need a person's approval",
+});
+shop.query("ListOrders").tool({ description: "The orders placed so far" });
+```
+:::
+
+Command and query classes declare the same as `static tool = { … }`. A tool is named
+`<domain>_<type>` (`shop_Place`) unless you name it (`name`).
+
+The SDK checks every call against the input schema before anything is sent (`type`,
+`properties`, `required`, `additionalProperties`, `enum`, `const`, `minimum`, `maximum`,
+`minLength`, `maxLength`, `pattern`, `items`, `minItems`, `maxItems`) and answers the model with
+what is wrong.
+
+## Switch it on
+
+::: code-group
+```ts [TypeScript]
+await kernable.app({
+  service: "shop",
+  domains: [shop],
+  mcp: {
+    enabled: true,
+    transport: "http", // or "stdio"
+    port: 7700,
+    authenticate: async (req) => ({ senderIdentity: await whoIs(req.headers.authorization) }),
+  },
+}).run();
+```
+:::
+
+`KERNABLE_MCP` overrides the app's setting, so each environment decides without a code change:
+
+| `KERNABLE_MCP` | |
+|---|---|
+| `off` | no MCP, whatever the app says |
+| `on` | on, as the app configures it |
+| `stdio` | over stdin and stdout: the agent starts your app (Claude Desktop, Claude Code, a CLI agent) |
+| `http`, `http:<port>`, `http:<host>:<port>` | Streamable HTTP at `http://<host>:<port>/mcp` (default `127.0.0.1:7700`) |
+
+`run()` serves it alongside the workers and listeners, and the app's overview names it. Over
+stdio the app stops once the agent closes its input; everything the SDK logs goes to stderr.
+
+An agent that starts your app over stdio, in its MCP configuration:
+
+```json
+{ "mcpServers": { "shop": { "command": "node", "args": ["app.ts"], "env": { "KERNABLE_MCP": "stdio" } } } }
+```
+
+## Who acts
+
+Every call is a normal command or query, **signed with your app's key**. Its request context
+carries:
+
+- the person: `senderIdentity` from `authenticate` (HTTP), or from `mcp.context` (stdio), so your
+  middleware decides per person as for any other request;
+- the agent: `attributes["mcp.client"]` (the name and version the client gave, e.g.
+  `claude-desktop 1.0`) and `attributes["mcp.tool"]`. These are notes for the record, not a
+  security feature: what an agent may do is what your middleware lets the person do.
+
+Over HTTP, `authenticate` decides who calls: return nothing (or throw) and the request is
+refused (401). A browser's request must come from an origin you allow (`origins`); the server
+listens on `127.0.0.1` unless you say otherwise.
+
+Prompts and model output are not recorded. If you want them in the history, record them as
+commands of your own.
+
+## Once, although models retry
+
+A model that gets no answer in time may call the tool again. `once` decides what a repeated call
+is:
+
+| `once` | |
+|---|---|
+| `field` (default for commands) | the input gets a `request_id`; the model is told to reuse it only when it retries the same request. The same `request_id` is the same command: it runs once, and the retry gets the first answer |
+| `args` | the same arguments on the same day (UTC) are the same command; two equal orders on purpose become one |
+| `none` | every call is a new command |
+
+Queries never change anything and take no `request_id`. Side effects outside kernable (a payment,
+a mail) belong in reactors with fixed command IDs, as always (see [Failures](../concepts/failures)).
+
+## What the model hears
+
+A command that commits answers with its events (vault fields `null`) and the log position. A
+refusal is a tool error with your code and message, e.g.
+`limit_exceeded: orders over €5,000 are not allowed`, so the model can explain it or change
+course. A query answers with its data.
+
+## A person approves
+
+`approval` holds a call for a person: return a reason (or `true`) and the command does not run
+yet. The model gets an approval ID and can ask `mcp_approval` how it stands; once a person
+approves it in your application, the command runs, once, and the approval records how it went.
+
+::: code-group
+```ts [TypeScript]
+import { approve, decline } from "@kernable/sdk";
+
+const pending = await kernable.query({ domain: "mcp", type: "ListApprovals", data: { state: "pending" } });
+await approve(kernable, id, { note: "ok", context: { senderIdentity: "bob" } });
+await decline(kernable, other, { note: "too dear", context: { senderIdentity: "bob" } });
+```
+:::
+
+`approval` decides before the command runs: hold only what a person may allow, and let what
+the command refuses anyway run at once, so the model hears the refusal right away.
+
+The approvals are a domain of their own (`mcp`, see `McpOptions.approvals`), added to your app
+when a tool asks for approval: the aggregate `approval` (`Request`, `Approve`, `Decline`,
+`Finish`), the read model `mcp-approvals` (`GetApproval`, `ListApprovals`) and the reactor
+`mcp-runner`, which carries out an approved command. The held command's data is kept in the
+[vault](../concepts/data) and erased once the command ran or was declined. Your middleware decides
+who may approve (`mcp.Approve`, `mcp.Decline`); the app's key needs the grants for the `mcp`
+domain like for its own.
+
+## What MCP is not here
+
+kernable implements the core of MCP itself, without an MCP library: `initialize`, `ping`,
+`tools/list` and `tools/call` over stdio and Streamable HTTP (JSON answers), protocol versions
+2025-03-26 to 2025-11-25. Resources, prompts, sampling and OAuth discovery are not part of it:
+sign-in over HTTP is your `authenticate`.
