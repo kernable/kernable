@@ -30,6 +30,10 @@ func TestPasswordsRoundTripAndCheckAnotherKitsHash(t *testing.T) {
 	if !CheckPassword("$argon2id$v=19$m=19456,t=2,p=1$998/Vyn+f15pIPrn0OpN2w$MeOrcRmqCCP42CnLuKzkmNUd3Z4Teq+R2tKtOWamJ7E", "correct horse battery") {
 		t.Fatal("the Python kit's hash")
 	}
+	// A lane count beyond 255 is refused, not cut down to one that matches (257 → 1).
+	if CheckPassword("$argon2id$v=19$m=19456,t=2,p=257$998/Vyn+f15pIPrn0OpN2w$MeOrcRmqCCP42CnLuKzkmNUd3Z4Teq+R2tKtOWamJ7E", "correct horse battery") {
+		t.Fatal("p=257 checked as p=1")
+	}
 	// And Go's hash as Python's kit checks it.
 	py := "../../python/.venv/bin/python"
 	if _, err := os.Stat(py); err == nil {

@@ -138,6 +138,10 @@ func verifyArgon(phc, password string) bool {
 		case "t":
 			t = uint32(n)
 		case "p":
+			// Go's Argon2 takes at most 255 lanes; a larger count is no hash this kit wrote.
+			if n > 255 {
+				return false
+			}
 			p = uint8(n)
 		}
 	}
