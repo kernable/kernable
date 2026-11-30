@@ -58,6 +58,16 @@ class McpTest(unittest.TestCase):
         self.assertNotIn("required", tools[1].input_schema, "once: none adds nothing")
         self.assertTrue(tools[2].annotations["readOnlyHint"])
 
+    def test_a_tool_of_an_area_is_offered_only_when_the_app_names_its_area(self):
+        d = domain("crm")
+        contact = d.aggregate("contact", {})
+        contact.command("Add", lambda s, data: [])
+        contact.command("Merge", lambda s, data: [])
+        d.command("Add").tool("Adds a contact")
+        d.command("Merge").tool("Merges two contacts", area="crm.admin")
+        self.assertEqual([t.name for t in tools_of([d])], ["crm_Add"])
+        self.assertEqual([t.name for t in tools_of([d], "mcp", ["crm.admin"])], ["crm_Add", "crm_Merge"])
+
     def test_a_tool_needs_a_description_one_aggregate_and_a_unique_valid_name(self):
         d = domain("shop")
         d.aggregate("a", {}).command("Do", lambda s, data: [])

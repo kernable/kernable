@@ -15,8 +15,8 @@ use std::{
 
 use common::TestKernel;
 use kernable::{
-    App, Domain, Mcp, McpCaller, McpServer, NewEvent, Once, Query, Rejected, RequestContext, Tool,
-    approve, check_schema, decline, domain, tools_of,
+    App, ApprovalOptions, Domain, Mcp, McpCaller, McpServer, NewEvent, Once, Query, Rejected,
+    RequestContext, Tool, approve, check_schema, decline, domain, tools_of,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -123,7 +123,7 @@ fn shop() -> Domain {
 
 #[test]
 fn only_declared_commands_and_queries_become_tools_with_request_id_for_once_field() {
-    let tools = tools_of(&[shop()], "mcp").unwrap();
+    let tools = tools_of(&[shop()], "mcp", &[]).unwrap();
     let names: Vec<(&str, &str)> = tools.iter().map(|t| (t.name.as_str(), t.kind)).collect();
     assert_eq!(
         names,
@@ -150,6 +150,26 @@ fn only_declared_commands_and_queries_become_tools_with_request_id_for_once_fiel
 }
 
 #[test]
+fn a_tool_of_an_area_is_offered_only_when_the_app_names_its_area() {
+    let d = domain("crm");
+    let contact = d.aggregate("contact", json!({}));
+    contact.command("Add", |_, _: Value, _, _| Ok(vec![]));
+    contact.command("Merge", |_, _: Value, _, _| Ok(vec![]));
+    d.command("Add").tool(Tool::new("Adds a contact"));
+    d.command("Merge")
+        .tool(Tool::new("Merges two contacts").area("crm.admin"));
+    let names = |areas: &[String]| -> Vec<String> {
+        tools_of(std::slice::from_ref(&d), "mcp", areas)
+            .unwrap()
+            .into_iter()
+            .map(|t| t.name)
+            .collect()
+    };
+    assert_eq!(names(&[]), ["crm_Add"]);
+    assert_eq!(names(&["crm.admin".to_owned()]), ["crm_Add", "crm_Merge"]);
+}
+
+#[test]
 fn a_tool_needs_a_description_one_aggregate_and_a_unique_valid_name() {
     let d = domain("shop");
     for name in ["a", "b"] {
@@ -158,7 +178,7 @@ fn a_tool_needs_a_description_one_aggregate_and_a_unique_valid_name() {
     }
     d.command("Do").tool(Tool::new("Does it"));
     assert!(
-        tools_of(std::slice::from_ref(&d), "mcp")
+        tools_of(std::slice::from_ref(&d), "mcp", &[])
             .err()
             .unwrap()
             .to_string()
@@ -166,7 +186,7 @@ fn a_tool_needs_a_description_one_aggregate_and_a_unique_valid_name() {
     );
     d.command("Do").tool(Tool::new("Does it").aggregate("a"));
     assert_eq!(
-        tools_of(std::slice::from_ref(&d), "mcp").unwrap()[0]
+        tools_of(std::slice::from_ref(&d), "mcp", &[]).unwrap()[0]
             .aggregate_type
             .as_deref(),
         Some("a"),
@@ -174,7 +194,7 @@ fn a_tool_needs_a_description_one_aggregate_and_a_unique_valid_name() {
     );
     d.command("Nothing").tool(Tool::new("No handler"));
     assert!(
-        tools_of(&[d], "mcp")
+        tools_of(&[d], "mcp", &[])
             .err()
             .unwrap()
             .to_string()
@@ -185,7 +205,7 @@ fn a_tool_needs_a_description_one_aggregate_and_a_unique_valid_name() {
         .command("Do", |_, _: Value, _, _| Ok(vec![]));
     e.command("Do").tool(Tool::new(" "));
     assert!(
-        tools_of(std::slice::from_ref(&e), "mcp")
+        tools_of(std::slice::from_ref(&e), "mcp", &[])
             .err()
             .unwrap()
             .to_string()
@@ -193,7 +213,7 @@ fn a_tool_needs_a_description_one_aggregate_and_a_unique_valid_name() {
     );
     e.command("Do").tool(Tool::new("ok").name("has space"));
     assert!(
-        tools_of(&[e], "mcp")
+        tools_of(&[e], "mcp", &[])
             .err()
             .unwrap()
             .to_string()
@@ -253,7 +273,7 @@ async fn a_retried_call_is_the_same_command_the_same_in_every_sdk() {
     // Through the protocol, without a kernel: the refusal names no command, so the IDs are
     // checked where the tool answers them, in the approval it holds (its ID comes from the
     // command's). The IDs themselves are the same as the TypeScript, Python and Go SDKs compute.
-    let tools = tools_of(&[shop()], "mcp").unwrap();
+    let tools = tools_of(&[shop()], "mcp", &[]).unwrap();
     assert_eq!(
         kernable::__mcp_command_id(&tools[0], &json!({ "sku": "a", "request_id": "r1" }), 0),
         "mcp-54407fa335688aaa4dadcd6f679e5902"
@@ -282,7 +302,7 @@ async fn the_protocol_initialize_ping_tools_list_unknown_methods_and_tools_notif
     let server = McpServer::new(
         None,
         Mcp::new().enabled(true).instructions("Buy carefully"),
-        tools_of(&[shop()], "mcp").unwrap(),
+        tools_of(&[shop()], "mcp", &[]).unwrap(),
         "shop",
         "1.2.0",
     );
@@ -649,10 +669,14 @@ async fn an_agent_orders_over_mcp_recorded_once_refused_over_the_limit_approved_
         ..RequestContext::default()
     };
     assert!(
-        approve(&kernable, &id, Some("ok for the copper"), bob.clone(), None)
-            .await
-            .unwrap()
-            .is_committed()
+        approve(
+            &kernable,
+            &id,
+            ApprovalOptions::new(bob.clone()).note("ok for the copper")
+        )
+        .await
+        .unwrap()
+        .is_committed()
     );
     let mut status = Value::Null;
     for _ in 0..100 {
@@ -680,7 +704,7 @@ async fn an_agent_orders_over_mcp_recorded_once_refused_over_the_limit_approved_
         2
     );
     assert!(
-        !approve(&kernable, &id, None, bob.clone(), None)
+        !approve(&kernable, &id, ApprovalOptions::new(bob.clone()))
             .await
             .unwrap()
             .is_committed(),
@@ -696,10 +720,14 @@ async fn an_agent_orders_over_mcp_recorded_once_refused_over_the_limit_approved_
         .unwrap()
         .to_owned();
     assert!(
-        decline(&kernable, &other, Some("too dear"), bob, None)
-            .await
-            .unwrap()
-            .is_committed()
+        decline(
+            &kernable,
+            &other,
+            ApprovalOptions::new(bob).note("too dear")
+        )
+        .await
+        .unwrap()
+        .is_committed()
     );
     assert_eq!(
         call("mcp_approval", json!({ "approval_id": other })).await["structuredContent"]["state"],

@@ -216,7 +216,9 @@ fn every_shared_case_passes() {
         .collect();
     files.sort();
     for file in files.iter().filter(|f| {
-        f.extension().is_some_and(|x| x == "json") && !f.ends_with("authorization.json")
+        f.extension().is_some_and(|x| x == "json")
+            && !f.ends_with("authorization.json")
+            && !f.ends_with("mcp-tools.json")
     }) {
         let spec: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
         let domain = spec["domain"].as_str().unwrap();

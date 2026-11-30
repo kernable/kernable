@@ -27,7 +27,7 @@ interface Case {
 
 // The fixtures: next to the kit in a copy (`kernable-sdk add kit`), or in the repository.
 const DIR = [new URL("../../fixtures/", import.meta.url), new URL("../../../fixtures/", import.meta.url)].find((u) => existsSync(u))!;
-const files = readdirSync(DIR).filter((f) => f.endsWith(".json") && f !== "authorization.json");
+const files = readdirSync(DIR).filter((f) => f.endsWith(".json") && f !== "authorization.json" && f !== "mcp-tools.json");
 const aggregates = new Map(kitDomains().flatMap((d) => d.aggregates.map((a) => [`${d.name}.${a.name}`, a as Aggregate<unknown>])));
 
 /** Whether `actual` matches `expected`, where `"<string>"`, `"<number>"`, `"<argon2>"` and `"<any>"` stand for values that differ each run. */

@@ -584,6 +584,7 @@ MCP for an app (`Kernable.app(mcp=...)`): off by default. `KERNABLE_MCP` overrid
 - `authenticate: Callable[[Any], 'RequestContext | None'] | None`
 - `origins: list[str]`
 - `approvals: str`
+- `areas: list[str]`: The areas whose tools are offered too (`Tool.area`), e.g. the kit's: `kit.groups`, `kit.invitations`, `kit.memberships`, `kit.directory`. Tools without an area always are.
 
 ### McpServer
 
@@ -598,7 +599,7 @@ The protocol: answers JSON-RPC messages with the app's tools. One per app (`App.
 
 ### Tool
 
-A command or query offered to AI agents as an MCP tool, declared on the domain (`shop.command("Place").tool(description=...)`) or on the class (`tool = {"description": ...}`). Only what is declared is offered. `description`: what the tool does, for the model. `title`: a short name for people. `name`: default `<domain>_<type>` (letters, digits, `_` and `-`, up to 64). `input`: the input as a JSON Schema of an object (default: none); the SDK checks a call against it before anything is sent (`type`, `properties`, `required`, `additionalProperties`, `enum`, `const`, `minimum`, `maximum`, `minLength`, `maxLength`, `pattern`, `items`, `minItems`, `maxItems`). `output`: queries, the answer as a JSON Schema. Commands only: `once`, how a retried call stays one command: `"field"` (default; the input gets a `request_id` the model reuses when it retries), `"args"` (the same arguments on the same day, UTC, are the same command) or `"none"`. `aggregate`: the aggregate type, if more than one of the domain's aggregates handles the command. `aggregate_id`: the input field with the aggregate's ID, or a function of the input; default the input's `id`, else a new aggregate named after the command's ID. `approval(input)`: return a reason (or `True`) to hold the call for a person (see `approve`); it decides before the command runs, so hold only what a person may allow. `destructive`: a hint for clients.
+A command or query offered to AI agents as an MCP tool, declared on the domain (`shop.command("Place").tool(description=...)`) or on the class (`tool = {"description": ...}`). Only what is declared is offered. `description`: what the tool does, for the model. `title`: a short name for people. `name`: default `<domain>_<type>` (letters, digits, `_` and `-`, up to 64). `input`: the input as a JSON Schema of an object (default: none); the SDK checks a call against it before anything is sent (`type`, `properties`, `required`, `additionalProperties`, `enum`, `const`, `minimum`, `maximum`, `minLength`, `maxLength`, `pattern`, `items`, `minItems`, `maxItems`). `output`: queries, the answer as a JSON Schema. Commands only: `once`, how a retried call stays one command: `"field"` (default; the input gets a `request_id` the model reuses when it retries), `"args"` (the same arguments on the same day, UTC, are the same command) or `"none"`. `aggregate`: the aggregate type, if more than one of the domain's aggregates handles the command. `aggregate_id`: the input field with the aggregate's ID, or a function of the input; default the input's `id`, else a new aggregate named after the command's ID. `approval(input)`: return a reason (or `True`) to hold the call for a person (see `approve`); it decides before the command runs, so hold only what a person may allow. `destructive`: a hint for clients. `area`: the tool is offered only when the app names this area in `Mcp.areas` (the kit's tools have one each: `kit.groups`, ...).
 
 - `description: str`
 - `title: str | None`
@@ -610,6 +611,7 @@ A command or query offered to AI agents as an MCP tool, declared on the domain (
 - `aggregate_id: str | Callable[[dict], str] | None`
 - `approval: Callable[[dict], Any] | None`
 - `destructive: bool`
+- `area: str | None`
 
 ### approvals_domain()
 
@@ -619,7 +621,7 @@ The approvals of an app's MCP tools (`Tool.approval`), as a domain of their own 
 
 ### approve()
 
-`approve(k: 'Kernable', id: str, *, note: str | None=None, context: 'RequestContext | None'=None, domain: str='mcp') -> 'Outcome'`
+`approve(k: 'Kernable', id: str, *, note: str | None=None, context: 'RequestContext | None'=None, domain: str='mcp', tenant: str | None=None) -> 'Outcome'`
 
 A person approves a held tool call (`Tool.approval`): the command then runs. `context` names the person (`sender_identity`); your middleware decides who may. Returns the outcome of recording the approval (rejected `decided` if it was decided already).
 
@@ -631,7 +633,7 @@ What is wrong with `value` against `schema` (the keywords `Tool.input` lists); e
 
 ### decline()
 
-`decline(k: 'Kernable', id: str, *, note: str | None=None, context: 'RequestContext | None'=None, domain: str='mcp') -> 'Outcome'`
+`decline(k: 'Kernable', id: str, *, note: str | None=None, context: 'RequestContext | None'=None, domain: str='mcp', tenant: str | None=None) -> 'Outcome'`
 
 A person declines a held tool call: it never runs. See `approve`.
 
@@ -643,7 +645,7 @@ The app's `Mcp` with `KERNABLE_MCP` applied (`env` defaults to it), or `None` wh
 
 ### tools_of()
 
-`tools_of(domains: list['Domain'], approvals: str='mcp') -> list[McpTool]`
+`tools_of(domains: list['Domain'], approvals: str='mcp', areas: list[str] | None=None) -> list[McpTool]`
 
 The tools the domains declare, checked: unique names, a known aggregate for each command. Raises `ValueError` naming what is wrong.
 

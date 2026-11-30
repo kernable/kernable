@@ -87,7 +87,7 @@ def make(domain: str, case: dict):
 
 
 for file in sorted(DIR.glob("*.json")):
-    if file.name == "authorization.json":
+    if file.name in ("authorization.json", "mcp-tools.json"):
         continue
     spec = json.loads(file.read_text())
     for i, case in enumerate(spec["cases"]):

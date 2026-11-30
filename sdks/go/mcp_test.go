@@ -107,6 +107,33 @@ func TestOnlyDeclaredCommandsAndQueriesBecomeToolsWithRequestIDForOnceField(t *t
 	}
 }
 
+func TestAToolOfAnAreaIsOfferedOnlyWhenTheAppNamesItsArea(t *testing.T) {
+	d := NewDomain("crm")
+	contact := NewAggregate(d, "contact", struct{}{})
+	for _, typ := range []string{"Add", "Merge"} {
+		Handle(contact, typ, func(_ *CommandContext, _ struct{}, _ map[string]any) ([]NewEvent, error) { return nil, nil })
+	}
+	d.Command("Add").Tool(ToolOptions{Description: "Adds a contact"})
+	d.Command("Merge").Tool(ToolOptions{Description: "Merges two contacts", Area: "crm.admin"})
+	names := func(areas ...string) []string {
+		tools, err := ToolsOf([]*Domain{d}, "", areas...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, tool := range tools {
+			out = append(out, tool.Name)
+		}
+		return out
+	}
+	if got := names(); !reflect.DeepEqual(got, []string{"crm_Add"}) {
+		t.Fatal(got)
+	}
+	if got := names("crm.admin"); !reflect.DeepEqual(got, []string{"crm_Add", "crm_Merge"}) {
+		t.Fatal(got)
+	}
+}
+
 func TestAToolNeedsADescriptionOneAggregateAndAUniqueValidName(t *testing.T) {
 	d := NewDomain("shop")
 	for _, name := range []string{"a", "b"} {
@@ -413,7 +440,7 @@ func TestAnAgentOrdersOverMCPRecordedOnceRefusedOverTheLimitApprovedByAPerson(t 
 		t.Fatal(p)
 	}
 	ctx := context.Background()
-	if o, err := Approve(ctx, c, approval, "ok for the copper", &RequestContext{SenderIdentity: "bob"}, ""); err != nil || !o.Committed {
+	if o, err := Approve(ctx, c, approval, ApprovalOptions{Note: "ok for the copper", Context: &RequestContext{SenderIdentity: "bob"}}); err != nil || !o.Committed {
 		t.Fatal(o, err)
 	}
 	var status map[string]any
@@ -430,12 +457,12 @@ func TestAnAgentOrdersOverMCPRecordedOnceRefusedOverTheLimitApprovedByAPerson(t 
 	if n := len(structured(call("shop_ListOrders", `{}`))["orders"].([]any)); n != 2 {
 		t.Fatal(n)
 	}
-	if o, _ := Approve(ctx, c, approval, "", &RequestContext{SenderIdentity: "bob"}, ""); o.Committed {
+	if o, _ := Approve(ctx, c, approval, ApprovalOptions{Context: &RequestContext{SenderIdentity: "bob"}}); o.Committed {
 		t.Fatal("decided already")
 	}
 	// Declined: never placed.
 	other := structured(call("shop_Place", `{"sku":"gold","qty":1,"euros":4000,"request_id":"r5"}`))["approval_id"].(string)
-	if o, err := Decline(ctx, c, other, "too dear", &RequestContext{SenderIdentity: "bob"}, ""); err != nil || !o.Committed {
+	if o, err := Decline(ctx, c, other, ApprovalOptions{Note: "too dear", Context: &RequestContext{SenderIdentity: "bob"}}); err != nil || !o.Committed {
 		t.Fatal(o, err)
 	}
 	if s := structured(call("mcp_approval", fmt.Sprintf(`{"approval_id":%q}`, other)))["state"]; s != "declined" {

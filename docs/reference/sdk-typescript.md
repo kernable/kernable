@@ -1139,6 +1139,7 @@ shop.command("Order").tool({
 - `aggregateId?: string | ((input: D) => string)`: Commands: which aggregate: the input field that holds its ID, or a function of the input. Default: the input's `id`, if the schema has one; else a new aggregate whose ID comes from the command's ID, so a retried call reaches the same one.
 - `approval?: (input: D) => boolean | string | undefined | null`: Commands: when a person must approve the call first. Return a reason (or `true`) to hold it: the tool answers "needs approval" with an ID, the model can ask how it stands (`mcp_approval`), and the command runs once a person approves it in your application (`approve`). Return `false` (or nothing) to run it at once. It decides before the command runs: hold only what a person may allow, and leave what the command refuses anyway (an amount over every limit) to run at once, so the model hears the refusal right away.
 - `destructive?: boolean`: Commands: the tool may destroy or overwrite something (a hint for clients, default false).
+- `area?: string`: An area the tool belongs to: it is offered only when the app names the area in `McpOptions.areas`. The kit's tools have one each (`kit.groups`, ...), so they stay off until an app asks for them.
 
 ### QueryTarget
 
@@ -1462,6 +1463,7 @@ recorded in its context's `attributes` (`mcp.client`, `mcp.tool`), the person in
 - `authenticate?: (req: IncomingMessage) => RequestContext | undefined | null | Promise<RequestContext | undefined | null>`: HTTP: who the person is, from the request (its `Authorization` header, say): their request context, merged over `context`. Return nothing or throw to refuse the request (401). Without it, every HTTP request runs with `context` alone.
 - `origins?: string[]`: HTTP: browser origins allowed to call (the `Origin` header); requests from any other are refused. Default: none.
 - `approvals?: string`: The domain of the approvals (`ToolOptions.approval`), default `mcp`.
+- `areas?: string[]`: The areas whose tools are offered too (`ToolOptions.area`), e.g. the kit's: `kit.groups`, `kit.invitations`, `kit.memberships`, `kit.directory`. Tools without an area are always offered.
 
 ### McpSettings
 
@@ -1498,7 +1500,7 @@ A tool as offered: its MCP description and what it runs.
 
 ### toolsOf()
 
-`export function toolsOf(domains: Domain[], approvals = "mcp"): McpTool[]`
+`export function toolsOf(domains: Domain[], approvals = "mcp", areas: string[] = []): McpTool[]`
 
 The tools the domains declare, checked: unique names, a known aggregate for each command.
 
@@ -1554,7 +1556,7 @@ itself then holds it. Your middleware decides who may approve (`<domain>.Approve
 
 ### approve()
 
-`export function approve(kernable: Kernable, id: string, options: { note?: string; context?: RequestContext; domain?: string } = {}): Promise<Outcome>`
+`export function approve(kernable: Kernable, id: string, options: { note?: string; context?: RequestContext; domain?: string; tenant?: string } = {}): Promise<Outcome>`
 
 A person approves a held tool call (`ToolOptions.approval`): the command then runs. `context`
 names the person (`senderIdentity`); your middleware decides who may. Returns the outcome of
@@ -1562,6 +1564,6 @@ recording the approval (rejected `decided` if it was decided already).
 
 ### decline()
 
-`export function decline(kernable: Kernable, id: string, options: { note?: string; context?: RequestContext; domain?: string } = {}): Promise<Outcome>`
+`export function decline(kernable: Kernable, id: string, options: { note?: string; context?: RequestContext; domain?: string; tenant?: string } = {}): Promise<Outcome>`
 
 A person declines a held tool call: it never runs. See `approve`.

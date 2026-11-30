@@ -30,3 +30,14 @@ case, the middleware learns the `world` events and the case's `extra` ones (each
 aggregate type, type, tenant, aggregate ID and data), then checks `check` (a command or query with
 its request context): `"allow"`, or refused with the code `expect` names. Expiry is checked
 against the clock: past values are 500, future ones far ahead.
+
+## MCP tools: `mcp-tools.json`
+
+The commands and queries the kit offers AI agents as MCP tools, each with its `kind` (`command`
+or `query`), its `area` (`kit.directory`, `kit.groups`, `kit.invitations`, `kit.memberships`),
+the description and input schema the model sees, `aggregateIdField` (the input field naming the
+aggregate; without it a command starts a new one) and `destructive`. Every kit carries a copy beside
+its code and declares exactly these tools from it, all of them off until an app names their area
+(`McpOptions.areas`). Its tests check that the copy is this file and that the declared tools are
+these. Sign-in, sessions, passwords, passkeys, second factors, API keys, SSO, accounts, tenants'
+lifecycle and owners are never tools.

@@ -143,7 +143,7 @@ impl AppHandle {
         let mut server = None;
         if let Some(settings) = settings {
             let approvals = settings.approvals_domain_name().to_owned();
-            let tools = tools_of(&app.domains, &approvals)?;
+            let tools = tools_of(&app.domains, &approvals, settings.areas())?;
             if tools.iter().any(|t| t.kind == "approval")
                 && !app.domains.iter().any(|d| d.name() == approvals)
             {

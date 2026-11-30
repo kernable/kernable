@@ -2125,7 +2125,7 @@ class Kernable:
         settings = mcp_settings(mcp)
         server = None
         if settings is not None:
-            tools = tools_of(domains, settings.approvals)
+            tools = tools_of(domains, settings.approvals, settings.areas)
             if any(t.tool.approval for t in tools) and not any(d.name == settings.approvals for d in domains):
                 domains.append(approvals_domain(settings.approvals))
             self.use(*domains)

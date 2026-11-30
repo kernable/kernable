@@ -88,7 +88,7 @@ func (c *Client) App(o AppOptions) (*App, error) {
 	domains := slices.Clone(o.Domains)
 	var server *MCPServer
 	if settings != nil {
-		tools, err := ToolsOf(domains, settings.Approvals)
+		tools, err := ToolsOf(domains, settings.Approvals, settings.Areas...)
 		if err != nil {
 			return nil, err
 		}

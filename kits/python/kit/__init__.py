@@ -9,16 +9,21 @@ from .authorization.visibility import visibility
 from .group import group_domain
 from .identity import identity_domain
 from .invitation import invitation_domain
+from .mcp import KIT_TOOLS, declare_kit_tools
 from .tenancy import tenancy_domain
 
 __all__ = ["kit_domains", "kit_schemas", "use_passkeys", "relation", "parent", "visibility", "Explain", "authorization_listener",
-           "use_authorization_store"]
+           "use_authorization_store", "KIT_TOOLS"]
 
 
 def kit_domains() -> list[Domain]:
     """Every domain of the kit, with the relations declared so far: declare yours first."""
     install_relations()
     return [tenancy_domain, account_domain, identity_domain, group_domain, invitation_domain]
+
+
+# The kit's MCP tools, each off until an app names its area (`Mcp(areas=["kit.groups"])`).
+declare_kit_tools([tenancy_domain, account_domain, identity_domain, group_domain, invitation_domain])
 
 
 def kit_schemas() -> list[Domain]:

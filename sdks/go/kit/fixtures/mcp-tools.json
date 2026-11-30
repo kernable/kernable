@@ -1,0 +1,347 @@
+{
+  "about": "The kit's MCP tools: commands and queries an AI agent may call for a person, described for the model. Every kit carries a copy beside its code and declares exactly these; its tests compare the copy with this file. `kind` says whether it is a command or a query; `aggregateIdField` is the input field with the aggregate's ID (else a new aggregate). Each has an area and is offered only when the app names that area (McpOptions.areas): kit.directory (read who and what is in the tenant), kit.groups, kit.invitations, kit.memberships. Never tools: sign-in, sessions, passwords, passkeys, second factors, API keys, SSO, accounts, tenants' lifecycle and owners.",
+  "tools": [
+    {
+      "type": "identity.ListIdentities",
+      "kind": "query",
+      "area": "kit.directory",
+      "description": "The tenant's identities (people and services): their IDs, names, status and memberships."
+    },
+    {
+      "type": "group.ListGroups",
+      "kind": "query",
+      "area": "kit.directory",
+      "description": "The tenant's groups with their permissions; the owners group comes first."
+    },
+    {
+      "type": "group.GetGroup",
+      "kind": "query",
+      "area": "kit.directory",
+      "description": "One group: its name, description and permissions.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "groupId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "groupId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "type": "invitation.ListInvitations",
+      "kind": "query",
+      "area": "kit.directory",
+      "description": "The tenant's invitations: who is invited, to which groups, and how each stands."
+    },
+    {
+      "type": "tenancy.GetTenant",
+      "kind": "query",
+      "area": "kit.directory",
+      "description": "The tenant: its name, slug and status.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "tenantId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "tenantId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "type": "group.Explain",
+      "kind": "query",
+      "area": "kit.directory",
+      "description": "Whether an identity may send a request, and why: the steps of the decision. Ask it before proposing an action for someone.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "identityId": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "description": "The request type, qualified: shop.CancelOrder"
+          },
+          "aggregateType": {
+            "type": "string"
+          },
+          "aggregateId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "identityId",
+          "type"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "type": "group.CreateGroup",
+      "kind": "command",
+      "area": "kit.groups",
+      "description": "Creates a group with permissions (type patterns such as shop.* or shop.CancelOrder, optionally only when a relation holds). Its ID is the aggregateId in the answer. One can grant only permissions one holds.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 1000
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "pattern": {
+                  "type": "string"
+                },
+                "when": {
+                  "type": "string"
+                },
+                "viaParent": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "pattern"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "name",
+          "permissions"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "type": "group.UpdateGroup",
+      "kind": "command",
+      "area": "kit.groups",
+      "description": "Renames a group or changes its description.",
+      "aggregateIdField": "groupId",
+      "input": {
+        "type": "object",
+        "properties": {
+          "groupId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 1000
+          }
+        },
+        "required": [
+          "groupId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "type": "group.SetPermissions",
+      "kind": "command",
+      "area": "kit.groups",
+      "description": "Replaces a group's permissions. One can grant only permissions one holds.",
+      "aggregateIdField": "groupId",
+      "destructive": true,
+      "input": {
+        "type": "object",
+        "properties": {
+          "groupId": {
+            "type": "string"
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "pattern": {
+                  "type": "string"
+                },
+                "when": {
+                  "type": "string"
+                },
+                "viaParent": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "pattern"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "groupId",
+          "permissions"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "type": "invitation.CreateInvitation",
+      "kind": "command",
+      "area": "kit.invitations",
+      "description": "Invites a person by email into the tenant, optionally into groups. They get the invitation by mail. Its ID is the aggregateId in the answer. Owners cannot be invited this way.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "email": {
+            "type": "string",
+            "maxLength": 320
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "group": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "group"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "email"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "type": "invitation.ResendInvitation",
+      "kind": "command",
+      "area": "kit.invitations",
+      "description": "Sends an open invitation's mail again.",
+      "aggregateIdField": "invitationId",
+      "input": {
+        "type": "object",
+        "properties": {
+          "invitationId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "invitationId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "type": "invitation.RevokeInvitation",
+      "kind": "command",
+      "area": "kit.invitations",
+      "description": "Withdraws an open invitation: it can no longer be accepted.",
+      "aggregateIdField": "invitationId",
+      "destructive": true,
+      "input": {
+        "type": "object",
+        "properties": {
+          "invitationId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "invitationId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "type": "identity.SuspendMembership",
+      "kind": "command",
+      "area": "kit.memberships",
+      "description": "Suspends one of an identity's memberships: its group's permissions no longer count, until it is resumed.",
+      "aggregateIdField": "identityId",
+      "input": {
+        "type": "object",
+        "properties": {
+          "identityId": {
+            "type": "string"
+          },
+          "membershipId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "identityId",
+          "membershipId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "type": "identity.ResumeMembership",
+      "kind": "command",
+      "area": "kit.memberships",
+      "description": "Resumes a suspended membership.",
+      "aggregateIdField": "identityId",
+      "input": {
+        "type": "object",
+        "properties": {
+          "identityId": {
+            "type": "string"
+          },
+          "membershipId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "identityId",
+          "membershipId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "type": "identity.RevokeMembership",
+      "kind": "command",
+      "area": "kit.memberships",
+      "description": "Ends one of an identity's memberships for good.",
+      "aggregateIdField": "identityId",
+      "destructive": true,
+      "input": {
+        "type": "object",
+        "properties": {
+          "identityId": {
+            "type": "string"
+          },
+          "membershipId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "identityId",
+          "membershipId"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

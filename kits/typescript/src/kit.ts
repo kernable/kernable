@@ -7,12 +7,14 @@ import { installRelations } from "./authorization/middleware.ts";
 import { groupDomain } from "./group/index.ts";
 import { identityDomain } from "./identity/index.ts";
 import { invitationDomain } from "./invitation/index.ts";
+import { declareKitTools } from "./mcp.ts";
 import { tenancyDomain } from "./tenancy/index.ts";
 
 export { relation, parent } from "./authorization/relations.ts";
 export { Explain, useAuthorizationStore } from "./authorization/middleware.ts";
 export { visibility } from "./authorization/visibility.ts";
 export { PLATFORM_TENANT } from "./shared/constants.ts";
+export { KIT_TOOLS, type KitTool } from "./mcp.ts";
 
 import { PASSKEYS } from "./shared/constants.ts";
 
@@ -29,6 +31,9 @@ export function kitDomains(): Domain[] {
   installRelations();
   return [tenancyDomain, accountDomain, identityDomain, groupDomain, invitationDomain];
 }
+
+// The kit's MCP tools, each off until an app names its area (`mcp: { areas: ["kit.groups"] }`).
+declareKitTools([tenancyDomain, accountDomain, identityDomain, groupDomain, invitationDomain]);
 
 /** The kit's domains for `kernable.use(...)`, so clients seal the vault fields before signing. */
 export function kitSchemas(): Domain[] {

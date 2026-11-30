@@ -134,13 +134,16 @@ func Bootstrap(ctx context.Context, client *kernable.Client, signUp SignUpPolicy
 }
 
 // KitDomains is every domain of the kit, built anew, ready for an app:
-// client.App(kernable.AppOptions{Domains: kit.KitDomains()}).
+// client.App(kernable.AppOptions{Domains: kit.KitDomains()}). The kit's MCP tools are declared
+// on them, each off until an app names its area (MCPOptions.Areas; see DeclareKitTools).
 func KitDomains() []*kernable.Domain {
-	return []*kernable.Domain{
+	domains := []*kernable.Domain{
 		NewTenancy().Domain,
 		NewAccountDomain().Domain,
 		NewGroupDomain().Domain,
 		NewIdentityDomain().Domain,
 		NewInvitationDomain().Domain,
 	}
+	DeclareKitTools(domains)
+	return domains
 }

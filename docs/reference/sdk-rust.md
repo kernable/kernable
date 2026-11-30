@@ -946,6 +946,7 @@ A command or query offered to AI agents as an MCP tool, declared on the domain:
 what is declared is offered. Built with methods that each return the changed tool.
 
 - `fn new(description: impl Into<String>) -> Tool`: A tool with what it does, for the model: when to use it, what it changes.
+- `fn area(self, area: impl Into<String>) -> Tool`: An area the tool belongs to: it is offered only when the app names the area (`Mcp::area`). The kit's tools have one each (`kit.groups`, ...), so they stay off until an app asks for them.
 - `fn title(self, title: impl Into<String>) -> Tool`: A short name for people (clients show it).
 - `fn name(self, name: impl Into<String>) -> Tool`: The tool's name; default `<domain>_<type>` (`shop_Place`). Letters, digits, `_` and `-`, up to 64.
 - `fn input(self, schema: Value) -> Tool`: The input as a JSON Schema of an object (default: no input). The SDK checks a call against it before anything is sent: `type`, `properties`, `required`, `additionalProperties`, `enum`, `const`, `minimum`, `maximum`, `minLength`, `maxLength`, `pattern` (a few forms: `^…$` of literal characters and classes), `items`, `minItems`, `maxItems`; other keywords are passed on to the model but not checked.
@@ -982,6 +983,7 @@ overrides it, the transport, host and port: `off`, `on`, `stdio`, `http`, `http:
 - `fn context(self, context: RequestContext) -> Mcp`: The request context of every call: with stdio, the person the agent works for.
 - `fn authenticate(self, f: impl Fn(&McpRequest) -> Option<RequestContext> + Send + Sync + 'static) -> Mcp`: HTTP: who the person is, from the request (its `authorization` header, say): their request context, merged over `Mcp::context`; `None` refuses the request (401).
 - `fn origin(self, origin: impl Into<String>) -> Mcp`: HTTP: a browser origin allowed to call; a request with any other `origin` is refused.
+- `fn area(self, area: impl Into<String>) -> Mcp`: An area whose tools are offered too (`Tool::area`), e.g. the kit's: `kit.groups`, `kit.invitations`, `kit.memberships`, `kit.directory`. Tools without an area always are.
 - `fn approvals(self, domain: impl Into<String>) -> Mcp`: The domain of the approvals (`Tool::approval`), default `mcp`.
 - `fn settings(&self, env: Option<&str>) -> Result<Option<Mcp>, Error>`: These options with `env` (`KERNABLE_MCP`) applied: `None` when MCP is off.
 
@@ -1003,7 +1005,7 @@ A tool as offered: its MCP description and what it runs.
 
 ### tools_of()
 
-`fn tools_of(domains: &[Domain], approvals: &str) -> Result<Vec<McpTool>, Error>`
+`fn tools_of(domains: &[Domain], approvals: &str, areas: &[String]) -> Result<Vec<McpTool>, Error>`
 
 The tools the domains declare, checked: unique names, a known aggregate for each command.
 The approvals' domain is left out; it adds the `mcp_approval` tool when a tool asks for
@@ -1048,3 +1050,14 @@ The approvals of an app's MCP tools (`Tool::approval`), as a domain of their own
 records how it went. An app adds it when a tool asks for approval. The held command's data is
 kept in the vault and erased once it is carried out or declined: the command itself then
 holds it. Your middleware decides who may approve (`<name>.Approve`).
+
+### ApprovalOptions
+
+Who decides a held tool call (`approve`, `decline`) and where: the person (their
+`sender_identity`; your middleware decides who may), a note, the approvals' domain (default
+`mcp`) and the approval's tenant (default the connection's).
+
+- `fn new(context: RequestContext) -> ApprovalOptions`: The person who decides.
+- `fn note(self, note: impl Into<String>) -> ApprovalOptions`: A note for the record and the model.
+- `fn domain(self, domain: impl Into<String>) -> ApprovalOptions`: The approvals' domain, if not `mcp`.
+- `fn tenant(self, tenant: impl Into<String>) -> ApprovalOptions`: The approval's tenant, if not the connection's.

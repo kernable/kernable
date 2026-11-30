@@ -238,7 +238,7 @@ func TestEverySharedCasePasses(t *testing.T) {
 	passed := 0
 	var failed []string
 	for _, file := range files {
-		if filepath.Base(file) == "authorization.json" {
+		if base := filepath.Base(file); base == "authorization.json" || base == "mcp-tools.json" {
 			continue
 		}
 		raw, err := os.ReadFile(file)

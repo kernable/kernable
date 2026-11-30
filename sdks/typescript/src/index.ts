@@ -2149,7 +2149,7 @@ export class Kernable {
     let server: McpServer | undefined;
     if (mcp) {
       const approvals = mcp.options.approvals ?? "mcp";
-      const tools = toolsOf(domains, approvals);
+      const tools = toolsOf(domains, approvals, mcp.options.areas ?? []);
       if (tools.some((t) => t.def.approval) && !domains.some((d) => d.name === approvals)) domains = [...domains, approvalsDomain(approvals)];
       this.use(...domains);
       server = new McpServer(this, mcp, tools, mcp.options.name ?? service, options.version ?? "0");

@@ -83,8 +83,9 @@ pub use listener::{
 };
 #[doc(hidden)]
 pub use mcp::{
-    __mcp_command_id, APPROVAL_TOOL, Caller as McpCaller, MCP_VERSIONS, Mcp, McpRequest, McpServer,
-    McpTool, Once, Tool, approvals_domain, approve, check_schema, decline, tools_of,
+    __mcp_command_id, APPROVAL_TOOL, ApprovalOptions, Caller as McpCaller, MCP_VERSIONS, Mcp,
+    McpRequest, McpServer, McpTool, Once, Tool, approvals_domain, approve, check_schema, decline,
+    tools_of,
 };
 pub use messages::__private;
 pub use messages::{CommandType, EventType, Message, Of, QueryType, TypeKey};

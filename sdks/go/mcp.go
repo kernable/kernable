@@ -87,6 +87,10 @@ type ToolOptions struct {
 	Approval func(input map[string]any) string
 	// Commands: the tool may destroy or overwrite something (a hint for clients).
 	Destructive bool
+	// An area the tool belongs to: it is offered only when the app names the area in
+	// MCPOptions.Areas. The kit's tools have one each (kit.groups, ...), so they stay off until an
+	// app asks for them.
+	Area string
 }
 
 // Tool offers the command to AI agents as an MCP tool, described for the model; served when the
@@ -134,6 +138,9 @@ type MCPOptions struct {
 	Origins []string
 	// The domain of the approvals (ToolOptions.Approval), default mcp.
 	Approvals string
+	// The areas whose tools are offered too (ToolOptions.Area), e.g. the kit's: kit.groups,
+	// kit.invitations, kit.memberships, kit.directory. Tools without an area always are.
+	Areas []string
 }
 
 // MCPSettings applies env (KERNABLE_MCP) over the app's options and the defaults: the settings,
@@ -215,7 +222,7 @@ type MCPTool struct {
 // ToolsOf is the tools the domains declare, checked: unique names, a known aggregate for each
 // command. The approvals' domain (default mcp) is left out; it adds the mcp_approval tool when
 // a tool asks for approval.
-func ToolsOf(domains []*Domain, approvals string) ([]MCPTool, error) {
+func ToolsOf(domains []*Domain, approvals string, areas ...string) ([]MCPTool, error) {
 	if approvals == "" {
 		approvals = "mcp"
 	}
@@ -227,7 +234,7 @@ func ToolsOf(domains []*Domain, approvals string) ([]MCPTool, error) {
 		}
 		for _, typ := range d.commandOrder {
 			o := d.commands[typ].tool
-			if o == nil {
+			if o == nil || (o.Area != "" && !slices.Contains(areas, o.Area)) {
 				continue
 			}
 			aggregate := o.Aggregate
@@ -268,7 +275,7 @@ func ToolsOf(domains []*Domain, approvals string) ([]MCPTool, error) {
 		}
 		for _, typ := range d.queryOrder {
 			o := d.queries[typ].tool
-			if o == nil {
+			if o == nil || (o.Area != "" && !slices.Contains(areas, o.Area)) {
 				continue
 			}
 			t, err := described(d.Name, typ, *o)
@@ -810,6 +817,8 @@ func (s *MCPServer) call(ctx context.Context, t *MCPTool, args map[string]any, c
 		attributes["mcp.client"] = caller.client
 	}
 	rc.Attributes = attributes
+	// The call runs in the person's tenant, if their context names one; else in the client's.
+	tenant := rc.SenderTenant
 	failed := func(err error) map[string]any {
 		var rejected *Rejected
 		var notSettled *NotSettled
@@ -822,7 +831,7 @@ func (s *MCPServer) call(ctx context.Context, t *MCPTool, args map[string]any, c
 		return refusal("unavailable", err.Error())
 	}
 	if t.Kind == "approval" {
-		raw, err := s.c.Query(ctx, Query{Domain: s.settings.Approvals, Type: "GetApproval", Data: map[string]any{"id": fmt.Sprint(args["approval_id"])}, Context: &rc})
+		raw, err := s.c.Query(ctx, Query{Domain: s.settings.Approvals, Type: "GetApproval", Data: map[string]any{"id": fmt.Sprint(args["approval_id"])}, Context: &rc, Tenant: tenant})
 		if err != nil {
 			return failed(err)
 		}
@@ -839,7 +848,7 @@ func (s *MCPServer) call(ctx context.Context, t *MCPTool, args map[string]any, c
 		}
 	}
 	if t.Kind == "query" {
-		raw, err := s.c.Query(ctx, Query{Domain: t.Domain, Type: t.Type, Data: data, Context: &rc})
+		raw, err := s.c.Query(ctx, Query{Domain: t.Domain, Type: t.Type, Data: data, Context: &rc, Tenant: tenant})
 		if err != nil {
 			return failed(err)
 		}
@@ -875,10 +884,10 @@ func (s *MCPServer) call(ctx context.Context, t *MCPTool, args map[string]any, c
 		if reason := t.Options.Approval(input); reason != "" {
 			return s.hold(ctx, t, map[string]any{
 				"domain": t.Domain, "aggregateType": t.AggregateType, "aggregateId": aggregateID, "type": t.Type, "data": data, "id": commandID,
-			}, reason, &rc)
+			}, reason, &rc, tenant)
 		}
 	}
-	o, err := s.c.Submit(ctx, Command{Domain: t.Domain, AggregateType: t.AggregateType, AggregateID: aggregateID, Type: t.Type, Data: data, ID: commandID, Context: &rc})
+	o, err := s.c.Submit(ctx, Command{Domain: t.Domain, AggregateType: t.AggregateType, AggregateID: aggregateID, Type: t.Type, Data: data, ID: commandID, Context: &rc, Tenant: tenant})
 	if err != nil {
 		return failed(err)
 	}
@@ -886,11 +895,11 @@ func (s *MCPServer) call(ctx context.Context, t *MCPTool, args map[string]any, c
 }
 
 // hold records the call for a person to approve; the model gets its ID.
-func (s *MCPServer) hold(ctx context.Context, t *MCPTool, command map[string]any, reason string, rc *RequestContext) map[string]any {
+func (s *MCPServer) hold(ctx context.Context, t *MCPTool, command map[string]any, reason string, rc *RequestContext, tenant string) map[string]any {
 	id := "a-" + strings.TrimPrefix(command["id"].(string), "mcp-")[:24]
 	o, err := s.c.Submit(ctx, Command{
 		Domain: s.settings.Approvals, AggregateType: "approval", AggregateID: id, Type: "Request", ID: command["id"].(string) + "-approval",
-		Data: map[string]any{"tool": t.Name, "reason": reason, "command": command}, Context: rc,
+		Data: map[string]any{"tool": t.Name, "reason": reason, "command": command}, Context: rc, Tenant: tenant,
 	})
 	if err != nil {
 		return refusal("unavailable", err.Error())
@@ -1212,21 +1221,34 @@ func ApprovalsDomain(name string) *Domain {
 	return d
 }
 
-// Approve approves a held tool call (ToolOptions.Approval) as the person rc names: the command
-// then runs. Your middleware decides who may. domain "" is mcp. The outcome is rejected
-// (decided) if it was decided already.
-func Approve(ctx context.Context, c *Client, id, note string, rc *RequestContext, domain string) (Outcome, error) {
-	return decideApproval(ctx, c, id, "Approve", note, rc, domain)
+// ApprovalOptions say who decides a held tool call (Approve, Decline) and where.
+type ApprovalOptions struct {
+	// A note for the record and the model.
+	Note string
+	// The person who decides (SenderIdentity); your middleware decides who may.
+	Context *RequestContext
+	// The approvals' domain; default mcp.
+	Domain string
+	// The approval's tenant; default the client's.
+	Tenant string
+}
+
+// Approve approves a held tool call (ToolOptions.Approval): the command then runs. The outcome
+// is rejected (decided) if it was decided already.
+func Approve(ctx context.Context, c *Client, id string, o ApprovalOptions) (Outcome, error) {
+	return decideApproval(ctx, c, id, "Approve", o)
 }
 
 // Decline declines a held tool call: it never runs. See Approve.
-func Decline(ctx context.Context, c *Client, id, note string, rc *RequestContext, domain string) (Outcome, error) {
-	return decideApproval(ctx, c, id, "Decline", note, rc, domain)
+func Decline(ctx context.Context, c *Client, id string, o ApprovalOptions) (Outcome, error) {
+	return decideApproval(ctx, c, id, "Decline", o)
 }
 
-func decideApproval(ctx context.Context, c *Client, id, typ, note string, rc *RequestContext, domain string) (Outcome, error) {
+func decideApproval(ctx context.Context, c *Client, id, typ string, o ApprovalOptions) (Outcome, error) {
+	domain := o.Domain
 	if domain == "" {
 		domain = "mcp"
 	}
-	return c.Submit(ctx, Command{Domain: domain, AggregateType: "approval", AggregateID: id, Type: typ, Data: map[string]any{"note": nonEmpty(note)}, Context: rc})
+	return c.Submit(ctx, Command{Domain: domain, AggregateType: "approval", AggregateID: id, Type: typ, Tenant: o.Tenant,
+		Data: map[string]any{"note": nonEmpty(o.Note)}, Context: o.Context})
 }

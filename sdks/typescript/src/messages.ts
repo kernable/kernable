@@ -174,6 +174,12 @@ export interface ToolOptions<D = any> {
   approval?: (input: D) => boolean | string | undefined | null;
   /** Commands: the tool may destroy or overwrite something (a hint for clients, default false). */
   destructive?: boolean;
+  /**
+   * An area the tool belongs to: it is offered only when the app names the area in
+   * `McpOptions.areas`. The kit's tools have one each (`kit.groups`, ...), so they stay off until
+   * an app asks for them.
+   */
+  area?: string;
 }
 
 /** The aggregate a query is about: its type, and the field of the query's data with its ID. */

@@ -76,6 +76,7 @@ pub struct Tool {
     aggregate_id: Option<InputFn<String>>,
     approval: Option<InputFn<Option<String>>>,
     destructive: bool,
+    area: Option<String>,
 }
 
 impl Tool {
@@ -93,7 +94,16 @@ impl Tool {
             aggregate_id: None,
             approval: None,
             destructive: false,
+            area: None,
         }
+    }
+
+    /// An area the tool belongs to: it is offered only when the app names the area
+    /// ([`Mcp::area`]). The kit's tools have one each (`kit.groups`, ...), so they stay off until
+    /// an app asks for them.
+    pub fn area(mut self, area: impl Into<String>) -> Tool {
+        self.area = Some(area.into());
+        self
     }
 
     /// A short name for people (clients show it).
@@ -197,6 +207,7 @@ pub struct Mcp {
     authenticate: Option<Authenticate>,
     origins: Vec<String>,
     approvals: String,
+    areas: Vec<String>,
 }
 
 impl Default for Mcp {
@@ -213,6 +224,7 @@ impl Default for Mcp {
             authenticate: None,
             origins: Vec::new(),
             approvals: "mcp".into(),
+            areas: Vec::new(),
         }
     }
 }
@@ -287,6 +299,13 @@ impl Mcp {
         self
     }
 
+    /// An area whose tools are offered too ([`Tool::area`]), e.g. the kit's: `kit.groups`,
+    /// `kit.invitations`, `kit.memberships`, `kit.directory`. Tools without an area always are.
+    pub fn area(mut self, area: impl Into<String>) -> Mcp {
+        self.areas.push(area.into());
+        self
+    }
+
     /// The domain of the approvals ([`Tool::approval`]), default `mcp`.
     pub fn approvals(mut self, domain: impl Into<String>) -> Mcp {
         self.approvals = domain.into();
@@ -328,6 +347,11 @@ impl Mcp {
     pub(crate) fn approvals_domain_name(&self) -> &str {
         &self.approvals
     }
+
+    /// The areas whose tools are offered.
+    pub(crate) fn areas(&self) -> &[String] {
+        &self.areas
+    }
 }
 
 /// A tool as offered: its MCP description and what it runs.
@@ -359,14 +383,19 @@ fn valid_name(name: &str) -> bool {
 /// The tools the domains declare, checked: unique names, a known aggregate for each command.
 /// The approvals' domain is left out; it adds the `mcp_approval` tool when a tool asks for
 /// approval.
-pub fn tools_of(domains: &[Domain], approvals: &str) -> Result<Vec<McpTool>, Error> {
+pub fn tools_of(
+    domains: &[Domain],
+    approvals: &str,
+    areas: &[String],
+) -> Result<Vec<McpTool>, Error> {
+    let offered = |t: &Tool| t.area.as_ref().is_none_or(|a| areas.contains(a));
     let mut tools = Vec::new();
     let mut approval = false;
     for d in domains {
         if d.name() == approvals {
             continue;
         }
-        for (command_type, t) in d.command_tools() {
+        for (command_type, t) in d.command_tools().into_iter().filter(|(_, t)| offered(t)) {
             let aggregate = match &t.aggregate {
                 Some(a) => a.clone(),
                 None => {
@@ -405,7 +434,7 @@ pub fn tools_of(domains: &[Domain], approvals: &str) -> Result<Vec<McpTool>, Err
                 ..described(d.name(), &command_type, t)?
             });
         }
-        for (query_type, t) in d.query_tools() {
+        for (query_type, t) in d.query_tools().into_iter().filter(|(_, t)| offered(t)) {
             tools.push(McpTool {
                 input_schema: input_of(t.input.as_ref(), Once::None)?,
                 output_schema: t.output.clone(),
@@ -1175,6 +1204,16 @@ impl McpServer {
                 .attributes
                 .insert("mcp.client".into(), client.clone());
         }
+        // The call runs in the person's tenant, if their context names one; else in the client's.
+        let tenant = Some(context.sender_tenant.clone()).filter(|t| !t.is_empty());
+        let in_tenant = |q: Query| match &tenant {
+            Some(t) => q.tenant(t.clone()),
+            None => q,
+        };
+        let submit_in = |s: Submit| match &tenant {
+            Some(t) => s.tenant(t.clone()),
+            None => s,
+        };
         let failed = |e: Error| match e {
             Error::NotSettled(events) => events_answer(&events),
             Error::Rejected(r) => refusal(&r.code, &r.message),
@@ -1188,11 +1227,11 @@ impl McpServer {
                 .and_then(Value::as_str)
                 .unwrap_or("");
             let row: Result<Value, Error> = kernable
-                .query(
+                .query(in_tenant(
                     Query::new(approvals, "GetApproval")
                         .data(json!({ "id": id }))
                         .context(context),
-                )
+                ))
                 .await;
             return match row {
                 Ok(Value::Object(row)) => answer(Value::Object(row), None),
@@ -1246,12 +1285,12 @@ impl McpServer {
                                "type": tool.tool_type, "data": data, "id": command_id });
             let id = format!("a-{}", &command_id.trim_start_matches("mcp-")[..24]);
             let outcome = kernable
-                .submit(
+                .submit(submit_in(
                     Submit::new(approvals, "approval", &id, "Request")
                         .data(json!({ "tool": tool.name, "reason": reason, "command": held }))
                         .id(format!("{command_id}-approval"))
                         .context(context),
-                )
+                ))
                 .await;
             return match outcome {
                 Ok(Outcome::Rejected(r)) if r.code != "approval_exists" => {
@@ -1780,43 +1819,80 @@ pub fn approvals_domain(name: &str) -> Domain {
     d
 }
 
-/// A person approves a held tool call ([`Tool::approval`]) as `context` names them: the command
-/// then runs. Your middleware decides who may. `domain` `None` is `mcp`. The outcome is rejected
-/// (`decided`) if it was decided already.
+/// Who decides a held tool call ([`approve`], [`decline`]) and where: the person (their
+/// `sender_identity`; your middleware decides who may), a note, the approvals' domain (default
+/// `mcp`) and the approval's tenant (default the connection's).
+#[derive(Clone, Default)]
+pub struct ApprovalOptions {
+    context: RequestContext,
+    note: Option<String>,
+    domain: Option<String>,
+    tenant: Option<String>,
+}
+
+impl ApprovalOptions {
+    /// The person who decides.
+    pub fn new(context: RequestContext) -> ApprovalOptions {
+        ApprovalOptions {
+            context,
+            ..ApprovalOptions::default()
+        }
+    }
+
+    /// A note for the record and the model.
+    pub fn note(mut self, note: impl Into<String>) -> ApprovalOptions {
+        self.note = Some(note.into());
+        self
+    }
+
+    /// The approvals' domain, if not `mcp`.
+    pub fn domain(mut self, domain: impl Into<String>) -> ApprovalOptions {
+        self.domain = Some(domain.into());
+        self
+    }
+
+    /// The approval's tenant, if not the connection's.
+    pub fn tenant(mut self, tenant: impl Into<String>) -> ApprovalOptions {
+        self.tenant = Some(tenant.into());
+        self
+    }
+}
+
+/// A person approves a held tool call ([`Tool::approval`]): the command then runs. The outcome
+/// is rejected (`decided`) if it was decided already.
 pub async fn approve(
     kernable: &Kernable,
     id: &str,
-    note: Option<&str>,
-    context: RequestContext,
-    domain: Option<&str>,
+    options: ApprovalOptions,
 ) -> Result<Outcome, Error> {
-    decide(kernable, id, "Approve", note, context, domain).await
+    decide(kernable, id, "Approve", options).await
 }
 
 /// A person declines a held tool call: it never runs. See [`approve`].
 pub async fn decline(
     kernable: &Kernable,
     id: &str,
-    note: Option<&str>,
-    context: RequestContext,
-    domain: Option<&str>,
+    options: ApprovalOptions,
 ) -> Result<Outcome, Error> {
-    decide(kernable, id, "Decline", note, context, domain).await
+    decide(kernable, id, "Decline", options).await
 }
 
 async fn decide(
     kernable: &Kernable,
     id: &str,
     command: &str,
-    note: Option<&str>,
-    context: RequestContext,
-    domain: Option<&str>,
+    o: ApprovalOptions,
 ) -> Result<Outcome, Error> {
-    kernable
-        .submit(
-            Submit::new(domain.unwrap_or("mcp"), "approval", id, command)
-                .data(json!({ "note": note }))
-                .context(context),
-        )
-        .await
+    let mut submit = Submit::new(
+        o.domain.as_deref().unwrap_or("mcp"),
+        "approval",
+        id,
+        command,
+    )
+    .data(json!({ "note": o.note }))
+    .context(o.context);
+    if let Some(tenant) = o.tenant {
+        submit = submit.tenant(tenant);
+    }
+    kernable.submit(submit).await
 }

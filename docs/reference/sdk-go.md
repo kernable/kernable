@@ -163,6 +163,15 @@ replay computes the same state.
 - `EventMeta` (embedded)
 - `Request RequestContext`: The request context of the command that caused the event.
 
+### ApprovalOptions
+
+ApprovalOptions say who decides a held tool call (Approve, Decline) and where.
+
+- `Note string`: A note for the record and the model.
+- `Context *RequestContext`: The person who decides (SenderIdentity); your middleware decides who may.
+- `Domain string`: The approvals' domain; default mcp.
+- `Tenant string`: The approval's tenant; default the client's.
+
 ### ApprovalRow
 
 ApprovalRow is an approval as GetApproval answers it (and mcp_approval tells the model).
@@ -580,6 +589,7 @@ middleware decides as for any request.
 - `Authenticate func(r *http.Request) (*RequestContext, error)`: HTTP: who the person is, from the request (its Authorization header, say): their request context, merged over Context. Return nil or an error to refuse the request (401).
 - `Origins []string`: HTTP: browser origins allowed to call; a request with any other Origin is refused.
 - `Approvals string`: The domain of the approvals (ToolOptions.Approval), default mcp.
+- `Areas []string`: The areas whose tools are offered too (ToolOptions.Area), e.g. the kit's: kit.groups, kit.invitations, kit.memberships, kit.directory. Tools without an area always are.
 
 - `func MCPSettings(o *MCPOptions, env string) (*MCPOptions, error)`: MCPSettings applies env (KERNABLE_MCP) over the app's options and the defaults: the settings, or nil when MCP is off.
 
@@ -609,7 +619,7 @@ MCPTool is a tool as offered: its MCP description and what it runs.
 - `Once Once`
 - `Options ToolOptions`
 
-- `func ToolsOf(domains []*Domain, approvals string) ([]MCPTool, error)`: ToolsOf is the tools the domains declare, checked: unique names, a known aggregate for each command. The approvals' domain (default mcp) is left out; it adds the mcp_approval tool when a tool asks for approval.
+- `func ToolsOf(domains []*Domain, approvals string, areas ...string) ([]MCPTool, error)`: ToolsOf is the tools the domains declare, checked: unique names, a known aggregate for each command. The approvals' domain (default mcp) is left out; it adds the mcp_approval tool when a tool asks for approval.
 
 ### Manifest
 
@@ -781,8 +791,8 @@ check Committed.
 - `Key string`: unique_taken: the key's name (never its value).
 - `Requirement *Requirement`: requirement_missing: the first requirement that does not hold.
 
-- `func Approve(ctx context.Context, c *Client, id, note string, rc *RequestContext, domain string) (Outcome, error)`: Approve approves a held tool call (ToolOptions.Approval) as the person rc names: the command then runs. Your middleware decides who may. domain "" is mcp. The outcome is rejected (decided) if it was decided already.
-- `func Decline(ctx context.Context, c *Client, id, note string, rc *RequestContext, domain string) (Outcome, error)`: Decline declines a held tool call: it never runs. See Approve.
+- `func Approve(ctx context.Context, c *Client, id string, o ApprovalOptions) (Outcome, error)`: Approve approves a held tool call (ToolOptions.Approval): the command then runs. The outcome is rejected (decided) if it was decided already.
+- `func Decline(ctx context.Context, c *Client, id string, o ApprovalOptions) (Outcome, error)`: Decline declines a held tool call: it never runs. See Approve.
 
 ### PathPair
 
@@ -1054,6 +1064,7 @@ declared is offered.
 - `AggregateID func(input map[string]any) string`: Commands: the aggregate's ID from the input, instead of AggregateIDField.
 - `Approval func(input map[string]any) string`: Commands: when a person must approve the call first: return a reason to hold it, "" to run it at once. The tool answers "needs approval" with an ID, the model can ask mcp_approval how it stands, and the command runs once a person approves it (Approve). It decides before the command runs: hold only what a person may allow.
 - `Destructive bool`: Commands: the tool may destroy or overwrite something (a hint for clients).
+- `Area string`: An area the tool belongs to: it is offered only when the app names the area in MCPOptions.Areas. The kit's tools have one each (kit.groups, ...), so they stay off until an app asks for them.
 
 ### UniqueOption
 

@@ -47,6 +47,15 @@ test("only declared commands and queries become tools, with request_id for once:
   assert.equal(tools[2].annotations.readOnlyHint, true);
 });
 
+test("a tool of an area is offered only when the app names its area", () => {
+  const d = domain("crm");
+  d.aggregate("contact", {}).command("Add", () => []).command("Merge", () => []);
+  d.command("Add").tool({ description: "Adds a contact" });
+  d.command("Merge").tool({ description: "Merges two contacts", area: "crm.admin" });
+  assert.deepEqual(toolsOf([d]).map((t) => t.name), ["crm_Add"]);
+  assert.deepEqual(toolsOf([d], "mcp", ["crm.admin"]).map((t) => t.name), ["crm_Add", "crm_Merge"]);
+});
+
 test("a tool needs a description, one aggregate and a unique, valid name", () => {
   const d = domain("shop");
   d.aggregate("a", {}).command("Do", () => []);

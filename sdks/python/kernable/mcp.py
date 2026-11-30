@@ -63,7 +63,8 @@ class Tool:
     aggregate's ID, or a function of the input; default the input's `id`, else a new aggregate
     named after the command's ID. `approval(input)`: return a reason (or `True`) to hold the call
     for a person (see `approve`); it decides before the command runs, so hold only what a person
-    may allow. `destructive`: a hint for clients."""
+    may allow. `destructive`: a hint for clients. `area`: the tool is offered only when the app
+    names this area in `Mcp.areas` (the kit's tools have one each: `kit.groups`, ...)."""
 
     description: str
     title: str | None = None
@@ -75,6 +76,7 @@ class Tool:
     aggregate_id: str | Callable[[dict], str] | None = None
     approval: Callable[[dict], Any] | None = None
     destructive: bool = False
+    area: str | None = None
 
 
 @dataclass
@@ -103,6 +105,9 @@ class Mcp:
     authenticate: Callable[[Any], "RequestContext | None"] | None = None
     origins: list[str] = field(default_factory=list)
     approvals: str = "mcp"
+    #: The areas whose tools are offered too (`Tool.area`), e.g. the kit's: `kit.groups`,
+    #: `kit.invitations`, `kit.memberships`, `kit.directory`. Tools without an area always are.
+    areas: list[str] = field(default_factory=list)
 
 
 def mcp_settings(options: Mcp | None, env: str | None = None) -> Mcp | None:
@@ -164,7 +169,7 @@ class McpTool:
     cls: Any = None
 
 
-def tools_of(domains: list["Domain"], approvals: str = "mcp") -> list[McpTool]:
+def tools_of(domains: list["Domain"], approvals: str = "mcp", areas: list[str] | None = None) -> list[McpTool]:
     """The tools the domains declare, checked: unique names, a known aggregate for each command.
     Raises `ValueError` naming what is wrong."""
     tools: list[McpTool] = []
@@ -173,7 +178,7 @@ def tools_of(domains: list["Domain"], approvals: str = "mcp") -> list[McpTool]:
             continue
         for type, spec in d.commands.items():
             t = spec.tool_of
-            if t is None:
+            if t is None or (t.area and t.area not in (areas or [])):
                 continue
             aggregate_type = t.aggregate
             if not aggregate_type:
@@ -192,7 +197,7 @@ def tools_of(domains: list["Domain"], approvals: str = "mcp") -> list[McpTool]:
                 cls=getattr(spec, "cls", None)))
         for type, spec in d.queries.items():
             t = spec.tool_of
-            if t is None:
+            if t is None or (t.area and t.area not in (areas or [])):
                 continue
             tools.append(McpTool(
                 **_described(d.name, type, t), input_schema=_input_of(t.input, "none"), output_schema=t.output,
@@ -532,14 +537,16 @@ class McpServer:
             attributes["mcp.client"] = caller.client
         context = replace(base, **{k: v for k, v in vars(who).items() if v not in ("", None, False, {}) and k != "attributes"},
                           attributes=attributes)
+        # The call runs in the person's tenant, if their context names one; else in the client's.
+        tenant = context.sender_tenant or None
         try:
             if tool.kind == "approval":
-                row = self._k.query(self._settings.approvals, "GetApproval", {"id": str(args.get("approval_id"))}, context=context)
+                row = self._k.query(self._settings.approvals, "GetApproval", {"id": str(args.get("approval_id"))}, context=context, tenant=tenant)
                 return _answer(row) if row else _refusal("not_found", f"no approval {args.get('approval_id')}")
             data = {k: v for k, v in args.items() if k != _REQUEST_ID}
             wire = to_wire(data) if tool.cls is not None else data
             if tool.kind == "query":
-                answer = self._k.query(tool.domain, tool.type, wire, context=context)
+                answer = self._k.query(tool.domain, tool.type, wire, context=context, tenant=tenant)
                 return _answer(answer if isinstance(answer, dict) else {"result": answer})
             command_id = command_id_of(tool, args)
             which = tool.tool.aggregate_id
@@ -557,8 +564,9 @@ class McpServer:
             if held:
                 reason = "needs a person's approval" if held is True else str(held)
                 return self._hold(tool, {"domain": tool.domain, "aggregateType": tool.aggregate_type, "aggregateId": aggregate_id,
-                                         "type": tool.type, "data": wire, "id": command_id}, reason, context)
-            return _outcome(self._k.submit(tool.domain, tool.aggregate_type, aggregate_id, tool.type, wire, id=command_id, context=context))
+                                         "type": tool.type, "data": wire, "id": command_id}, reason, context, tenant)
+            return _outcome(self._k.submit(tool.domain, tool.aggregate_type, aggregate_id, tool.type, wire, id=command_id, context=context,
+                                           tenant=tenant))
         except NotSettled as err:
             return _outcome(err.outcome)
         except Rejected as err:
@@ -567,11 +575,11 @@ class McpServer:
             details = getattr(err, "details", None)
             return _refusal("unavailable", details() if callable(details) else str(err))
 
-    def _hold(self, tool: McpTool, command: dict, reason: str, context: "RequestContext") -> dict:
+    def _hold(self, tool: McpTool, command: dict, reason: str, context: "RequestContext", tenant: str | None) -> dict:
         approvals = self._settings.approvals
         id = f"a-{command['id'].removeprefix('mcp-')[:24]}"
         outcome = self._k.submit(approvals, "approval", id, "Request", {"tool": tool.name, "reason": reason, "command": command},
-                                 id=f"{command['id']}-approval", context=context)
+                                 id=f"{command['id']}-approval", context=context, tenant=tenant)
         if not outcome.committed and outcome.code != "approval_exists":
             return _refusal(outcome.code, outcome.message)
         return _answer({"approval_id": id, "state": "pending", "reason": reason},
@@ -764,13 +772,15 @@ def approvals_domain(name: str = "mcp") -> "Domain":
     return d
 
 
-def approve(k: "Kernable", id: str, *, note: str | None = None, context: "RequestContext | None" = None, domain: str = "mcp") -> "Outcome":
+def approve(k: "Kernable", id: str, *, note: str | None = None, context: "RequestContext | None" = None, domain: str = "mcp",
+            tenant: str | None = None) -> "Outcome":
     """A person approves a held tool call (`Tool.approval`): the command then runs. `context`
     names the person (`sender_identity`); your middleware decides who may. Returns the outcome of
     recording the approval (rejected `decided` if it was decided already)."""
-    return k.submit(domain, "approval", id, "Approve", {"note": note}, context=context)
+    return k.submit(domain, "approval", id, "Approve", {"note": note}, context=context, tenant=tenant)
 
 
-def decline(k: "Kernable", id: str, *, note: str | None = None, context: "RequestContext | None" = None, domain: str = "mcp") -> "Outcome":
+def decline(k: "Kernable", id: str, *, note: str | None = None, context: "RequestContext | None" = None, domain: str = "mcp",
+            tenant: str | None = None) -> "Outcome":
     """A person declines a held tool call: it never runs. See `approve`."""
-    return k.submit(domain, "approval", id, "Decline", {"note": note}, context=context)
+    return k.submit(domain, "approval", id, "Decline", {"note": note}, context=context, tenant=tenant)

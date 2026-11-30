@@ -27,6 +27,7 @@ pub mod bootstrap;
 pub mod group;
 pub mod identity;
 pub mod invitation;
+pub mod mcp;
 pub mod shared;
 pub mod tenancy;
 
@@ -35,12 +36,16 @@ use kernable::Domain;
 pub use shared::constants::{RelyingParty, use_passkeys};
 
 /// Every domain of the kit, built anew, ready for an app: `kernable.app(App::new("kit").domains(kit_domains()))`.
+/// The kit's MCP tools are declared on them, each off until an app names its area
+/// (`Mcp::new().area("kit.groups")`; see [`mcp`]).
 pub fn kit_domains() -> Vec<Domain> {
-    vec![
+    let domains = vec![
         tenancy::tenancy().domain,
         account::account().domain,
         group::group().domain,
         identity::identity().domain,
         invitation::invitation().domain,
-    ]
+    ];
+    mcp::declare_kit_tools(&domains);
+    domains
 }

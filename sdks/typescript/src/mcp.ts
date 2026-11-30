@@ -54,6 +54,11 @@ export interface McpOptions {
   origins?: string[];
   /** The domain of the approvals (`ToolOptions.approval`), default `mcp`. */
   approvals?: string;
+  /**
+   * The areas whose tools are offered too (`ToolOptions.area`), e.g. the kit's: `kit.groups`,
+   * `kit.invitations`, `kit.memberships`, `kit.directory`. Tools without an area are always offered.
+   */
+  areas?: string[];
 }
 
 /** `McpOptions` with `KERNABLE_MCP` applied; undefined when off. */
@@ -111,13 +116,14 @@ const REQUEST_ID = "request_id";
 export const APPROVAL_TOOL = "mcp_approval";
 
 /** The tools the domains declare, checked: unique names, a known aggregate for each command. */
-export function toolsOf(domains: Domain[], approvals = "mcp"): McpTool[] {
+export function toolsOf(domains: Domain[], approvals = "mcp", areas: string[] = []): McpTool[] {
   const tools: McpTool[] = [];
+  const offered = (def: ToolOptions | undefined): def is ToolOptions => !!def && (!def.area || areas.includes(def.area));
   for (const d of domains) {
     if (d.name === approvals) continue;
     for (const [type, schema] of d.commands) {
       const def = schema.toolOf;
-      if (!def) continue;
+      if (!offered(def)) continue;
       let aggregateType = def.aggregate;
       if (!aggregateType) {
         const handling = d.aggregates.filter((a) => a.handlers.has(type));
@@ -141,7 +147,7 @@ export function toolsOf(domains: Domain[], approvals = "mcp"): McpTool[] {
     }
     for (const [type, schema] of d.queries) {
       const def = schema.toolOf;
-      if (!def) continue;
+      if (!offered(def)) continue;
       tools.push({
         ...describe(d.name, type, def),
         inputSchema: inputOf(def.input, "none"),
@@ -457,10 +463,12 @@ export class McpServer {
       ...caller.context,
       attributes: { ...base.attributes, ...caller.context.attributes, "mcp.tool": tool.name, ...(caller.client ? { "mcp.client": caller.client } : {}) },
     };
+    // The call runs in the person's tenant, if their context names one; else in the client's.
+    const tenant = context.senderTenant ? { tenant: context.senderTenant } : {};
     try {
-      if (tool.kind === "approval") return await this.approvalStatus(String(args.approval_id), context);
+      if (tool.kind === "approval") return await this.approvalStatus(String(args.approval_id), context, tenant);
       if (tool.kind === "query") {
-        const data = await this.kernable.query({ domain: tool.domain, type: tool.type, data: args, context });
+        const data = await this.kernable.query({ domain: tool.domain, type: tool.type, data: args, context, ...tenant });
         return answer(data !== null && typeof data === "object" && !Array.isArray(data) ? (data as Record<string, unknown>) : { result: data });
       }
       const { [REQUEST_ID]: _, ...data } = args;
@@ -474,8 +482,8 @@ export class McpServer {
       if (typeof aggregateId !== "string" || !aggregateId) return refusal("invalid_input", "the input names no aggregate (its ID)");
       const command = { domain: tool.domain, aggregateType: tool.aggregateType!, aggregateId, type: tool.type, data, id: commandId };
       const held = tool.def.approval?.(data);
-      if (held) return await this.hold(tool, command, held === true ? "needs a person's approval" : String(held), context);
-      return outcomeOf(await this.kernable.submit({ ...command, context }));
+      if (held) return await this.hold(tool, command, held === true ? "needs a person's approval" : String(held), context, tenant);
+      return outcomeOf(await this.kernable.submit({ ...command, context, ...tenant }));
     } catch (err) {
       if (err instanceof NotSettled) return outcomeOf(err.outcome);
       if (err instanceof Rejected) return refusal(err.code, err.message);
@@ -484,7 +492,7 @@ export class McpServer {
   }
 
   /** Records the call for a person to approve; the model gets its ID. */
-  private async hold(tool: McpTool, command: { domain: string; aggregateType: string; aggregateId: string; type: string; data: unknown; id: string }, reason: string, context: RequestContext): Promise<ToolResult> {
+  private async hold(tool: McpTool, command: { domain: string; aggregateType: string; aggregateId: string; type: string; data: unknown; id: string }, reason: string, context: RequestContext, tenant: { tenant?: string }): Promise<ToolResult> {
     const approvals = this.settings.options.approvals ?? "mcp";
     const id = `a-${command.id.replace(/^mcp-/, "").slice(0, 24)}`;
     const outcome = await this.kernable.submit({
@@ -495,6 +503,7 @@ export class McpServer {
       id: `${command.id}-approval`,
       data: { tool: tool.name, reason, command },
       context,
+      ...tenant,
     });
     if (!outcome.committed && outcome.code !== "approval_exists") return refusal(outcome.code, outcome.message);
     return answer(
@@ -503,9 +512,9 @@ export class McpServer {
     );
   }
 
-  private async approvalStatus(id: string, context: RequestContext): Promise<ToolResult> {
+  private async approvalStatus(id: string, context: RequestContext, tenant: { tenant?: string }): Promise<ToolResult> {
     const approvals = this.settings.options.approvals ?? "mcp";
-    const row = await this.kernable.query({ domain: approvals, type: "GetApproval", data: { id }, context });
+    const row = await this.kernable.query({ domain: approvals, type: "GetApproval", data: { id }, context, ...tenant });
     if (!row) return refusal("not_found", `no approval ${id}`);
     return answer(row as Record<string, unknown>);
   }
@@ -675,11 +684,11 @@ export function approvalsDomain(name = "mcp"): Domain {
  * names the person (`senderIdentity`); your middleware decides who may. Returns the outcome of
  * recording the approval (rejected `decided` if it was decided already).
  */
-export function approve(kernable: Kernable, id: string, options: { note?: string; context?: RequestContext; domain?: string } = {}): Promise<Outcome> {
-  return kernable.submit({ domain: options.domain ?? "mcp", aggregateType: "approval", aggregateId: id, type: "Approve", data: { note: options.note }, ...(options.context ? { context: options.context } : {}) });
+export function approve(kernable: Kernable, id: string, options: { note?: string; context?: RequestContext; domain?: string; tenant?: string } = {}): Promise<Outcome> {
+  return kernable.submit({ domain: options.domain ?? "mcp", aggregateType: "approval", aggregateId: id, type: "Approve", data: { note: options.note }, ...(options.context ? { context: options.context } : {}), ...(options.tenant ? { tenant: options.tenant } : {}) });
 }
 
 /** A person declines a held tool call: it never runs. See `approve`. */
-export function decline(kernable: Kernable, id: string, options: { note?: string; context?: RequestContext; domain?: string } = {}): Promise<Outcome> {
-  return kernable.submit({ domain: options.domain ?? "mcp", aggregateType: "approval", aggregateId: id, type: "Decline", data: { note: options.note }, ...(options.context ? { context: options.context } : {}) });
+export function decline(kernable: Kernable, id: string, options: { note?: string; context?: RequestContext; domain?: string; tenant?: string } = {}): Promise<Outcome> {
+  return kernable.submit({ domain: options.domain ?? "mcp", aggregateType: "approval", aggregateId: id, type: "Decline", data: { note: options.note }, ...(options.context ? { context: options.context } : {}), ...(options.tenant ? { tenant: options.tenant } : {}) });
 }

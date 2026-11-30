@@ -195,6 +195,30 @@ An agent that starts your app over stdio, in its MCP configuration:
 { "mcpServers": { "shop": { "command": "python", "args": ["app.py"], "env": { "KERNABLE_MCP": "stdio" } } } }
 ```
 
+## Areas, and the kit's tools
+
+A tool can belong to an **area** (`area: "crm.admin"`): it is offered only when the app names the
+area in `mcp.areas`, so a module can ship tools without offering them by itself.
+
+The [kit](../kits/) does exactly that. Its tools are declared, all off until you name their area:
+
+| Area | Tools |
+|---|---|
+| `kit.directory` | `identity_ListIdentities`, `group_ListGroups`, `group_GetGroup`, `invitation_ListInvitations`, `tenancy_GetTenant`, `group_Explain` (whether someone may send a request, and why) |
+| `kit.groups` | `group_CreateGroup`, `group_UpdateGroup`, `group_SetPermissions` |
+| `kit.invitations` | `invitation_CreateInvitation` (never an owner), `invitation_ResendInvitation`, `invitation_RevokeInvitation` |
+| `kit.memberships` | `identity_SuspendMembership`, `identity_ResumeMembership`, `identity_RevokeMembership` |
+
+```ts
+mcp: { enabled: true, areas: ["kit.directory", "kit.invitations"], authenticate }
+```
+
+Sign-in, sessions, passwords, passkeys, second factors, API keys, SSO, accounts and a tenant's
+lifecycle and owners are never tools. The kit's middleware decides every call as for any other
+request: an agent can do only what the person it works for may do. The list, with each tool's
+description and input, is `kits/fixtures/mcp-tools.json`; every kit carries a copy and its tests
+hold it to the file.
+
 ## Who acts
 
 Every call is a normal command or query, **signed with your app's key**. Its request context
@@ -202,6 +226,8 @@ carries:
 
 - the person: `senderIdentity` from `authenticate` (HTTP), or from `mcp.context` (stdio), so your
   middleware decides per person as for any other request;
+- the tenant: a call runs in the person's tenant when their context names one
+  (`senderTenant`, as the kit's sign-in sets it), else in the client's;
 - the agent: `attributes["mcp.client"]` (the name and version the client gave, e.g.
   `claude-desktop 1.0`) and `attributes["mcp.tool"]`. These are notes for the record, not a
   security feature: what an agent may do is what your middleware lets the person do.
@@ -257,15 +283,16 @@ decline(k, other, note="too dear", context=RequestContext(sender_identity="bob")
 ```
 ```go [Go]
 pending, err := client.Query(ctx, kernable.Query{Domain: "mcp", Type: "ListApprovals", Data: map[string]any{"state": "pending"}})
-_, err = kernable.Approve(ctx, client, id, "ok", &kernable.RequestContext{SenderIdentity: "bob"}, "")
-_, err = kernable.Decline(ctx, client, other, "too dear", &kernable.RequestContext{SenderIdentity: "bob"}, "")
+bob := &kernable.RequestContext{SenderIdentity: "bob"}
+_, err = kernable.Approve(ctx, client, id, kernable.ApprovalOptions{Note: "ok", Context: bob})
+_, err = kernable.Decline(ctx, client, other, kernable.ApprovalOptions{Note: "too dear", Context: bob})
 ```
 ```rust [Rust]
-use kernable::{approve, decline};
+use kernable::{ApprovalOptions, approve, decline};
 
 let pending: Vec<Value> = kernable.query(Query::new("mcp", "ListApprovals").data(json!({ "state": "pending" }))).await?;
-approve(&kernable, &id, Some("ok"), bob.clone(), None).await?;
-decline(&kernable, &other, Some("too dear"), bob, None).await?;
+approve(&kernable, &id, ApprovalOptions::new(bob.clone()).note("ok")).await?;
+decline(&kernable, &other, ApprovalOptions::new(bob).note("too dear")).await?;
 ```
 :::
 
