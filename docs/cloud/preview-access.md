@@ -14,4 +14,6 @@ kernable Cloud is being built. While it is in Preview Access:
 - **Things may change** before general availability; changes that need you to act are announced
   by mail.
 
-Your team accepts this notice before its first project (`kernable cloud teams accept-terms`).
+Your team accepts this notice before its first project, with the
+[terms](https://kernable.cloud/terms/) (`kernable cloud teams accept-terms <team> --company
+"<your company>" --business`, or **Terms** on the team's page in the console).

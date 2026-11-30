@@ -24,10 +24,12 @@ kernable Cloud, through its account API (--api <url>, KERNABLE_CLOUD_API, or the
                                           keychain, else in ~/.config/kernable/cloud.json (0600)
   kernable cloud logout                   Ends the session and forgets it
   kernable cloud whoami                   The account, its teams and roles; a CI token's team
-  kernable cloud teams [create <slug> [<name>] | accept-terms <team> | verify-payment <team>
+  kernable cloud teams [create <slug> [<name>] | accept-terms <team> --company <name> --business
+                       | verify-payment <team>
                        | billing <team> | delete <team> | restore <team> | two-factor <team> on|off]
-                                          Lists your teams, or opens one; accepts the terms and
-                                          the Preview Access notice, sets up the team's billing
+                                          Lists your teams, or opens one; accepts the terms (with
+                                          the DPA) and the Preview Access notice for a business
+                                          (--business confirms it), sets up the team's billing
                                           (a payment page to open, where the installation bills),
                                           opens its billing portal (invoices, payment method,
                                           cancelling), deletes a team (kept 30 days, restorable),
@@ -551,6 +553,8 @@ pub fn run(args: &[String]) -> Result<bool, String> {
     let api = flag(&mut args, "--api")?;
     let json = switch(&mut args, "--json");
     let team_flag = flag(&mut args, "--team")?;
+    let company = flag(&mut args, "--company")?;
+    let business = switch(&mut args, "--business");
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words.as_slice() {
         ["login", rest @ ..] => {
@@ -618,21 +622,38 @@ pub fn run(args: &[String]) -> Result<bool, String> {
             s.show(&t, print_team);
             Ok(true)
         }
+        ["teams", "accept-terms", team] => {
+            // kernable Cloud is for businesses only: the owner names the business and confirms.
+            let (Some(company), true) = (company.as_deref(), business) else {
+                return Err(format!(
+                    "the terms are accepted for a business: kernable cloud teams accept-terms {team} \
+                     --company \"<your company>\" --business (read them first: \
+                     https://kernable.cloud/terms/, /dpa/ and /privacy/)"
+                ));
+            };
+            let mut s = Session::open(api.as_deref(), json)?;
+            let body = json!({ "company": company, "business": true });
+            let v = s.call("POST", &format!("/v1/teams/{team}/agreements"), Some(body))?;
+            s.show(&v, |_| {
+                println!(
+                    "{team}: the terms, the data processing agreement and the Preview Access notice are accepted for {company}"
+                )
+            });
+            Ok(true)
+        }
         [
             "teams",
-            verb @ ("accept-terms" | "verify-payment" | "delete" | "restore"),
+            verb @ ("verify-payment" | "delete" | "restore"),
             team,
         ] => {
             let mut s = Session::open(api.as_deref(), json)?;
             let (method, path) = match *verb {
-                "accept-terms" => ("POST", format!("/v1/teams/{team}/agreements")),
                 "verify-payment" => ("POST", format!("/v1/teams/{team}/payment-method")),
                 "delete" => ("DELETE", format!("/v1/teams/{team}")),
                 _ => ("POST", format!("/v1/teams/{team}/restore")),
             };
             let v = s.call(method, &path, None)?;
             s.show(&v, |v| match *verb {
-                "accept-terms" => println!("{team}: the terms and the Preview Access notice are accepted"),
                 "verify-payment" => match v["url"].as_str() {
                     Some(url) => {
                         eprintln!("{team}: set up billing on this page; `kernable cloud whoami` shows when it is done");

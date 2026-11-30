@@ -42,11 +42,15 @@ kernable cloud whoami
 A team needs three things before its first project:
 
 ```sh
-kernable cloud teams accept-terms <team>     # the terms and the Preview Access notice
+kernable cloud teams accept-terms <team> --company "<your company>" --business
 kernable cloud teams verify-payment <team>   # billing: prints a payment page to open
 ```
 
-and a verified email, which your invitation already proved. On the payment page (Stripe), the
+and a verified email, which your invitation already proved. kernable Cloud is for businesses
+only: the team's owner accepts the [terms](https://kernable.cloud/terms/), with the
+[data processing agreement](https://kernable.cloud/dpa/), for the company named, and confirms
+with `--business` acting for it (in the console: **Terms** on the team's page). The
+[privacy policy](https://kernable.cloud/privacy/) says what kernable keeps about you. On the payment page (Stripe), the
 team's owner subscribes: €149 a month, excluding VAT, with your VAT ID if you have one
 ([prices](/cloud/usage)). In the console, the same is **Set up billing** on the team's page.
 `kernable cloud whoami` lists what is still missing for each team.
