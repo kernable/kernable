@@ -840,7 +840,9 @@ fn listener_types_are_a_type_a_qualified_type_or_a_domain() {
         .is_ok()
     };
     assert!(on("Added") && on("crm.Created") && on("crm.*"));
-    assert!(!on("*") && !on("") && !on("crm.a.b") && !on("Add*"));
+    // `*`: every event the key may read.
+    assert!(on("*"));
+    assert!(!on("") && !on("crm.a.b") && !on("Add*") && !on("*.*"));
     assert!(on("my-crm.Created") && on("my_crm.Created"));
     assert!(!on("my crm.Created") && !on("1crm.Created") && !on("crm.*x"));
     let check = |t: &'static str| {
