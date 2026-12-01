@@ -6,40 +6,43 @@
 
 For building on kernable with an agent, start with the guide: [kernable.AGENTS.md](https://kernable.com/docs/kernable.AGENTS.md). Everything in one file: [llms-full.txt](https://kernable.com/docs/llms-full.txt).
 
-## Tutorials
+## Start
 
-- [Getting started](https://kernable.com/docs/tutorial/getting-started): a kernel, an aggregate, a read model and a client in TypeScript, Python or Rust; one app
-- [Build a shop](https://kernable.com/docs/tutorial/shop/): a complete application in ten parts: aggregates, read models, a reactor, a second language, authorization, personal data, operation, accounts and sign-in with the kit, a business process
+- [Getting started](https://kernable.com/docs/start/getting-started): a kernel, an aggregate, a read model and a client in TypeScript, Python, Rust or Go; one app
+- [Build a shop](https://kernable.com/docs/start/shop/): a complete application in eleven parts: aggregates, read models, a reactor, a second language, authorization, personal data, operation, accounts and sign-in with the kit, a business process, an AI agent
 
-## Concepts
+## Build: how kernable works
 
-- [Architecture](https://kernable.com/docs/concepts/architecture): what the kernel does and what your processes do; a command's way and a query's way
-- [Event sourcing in kernable](https://kernable.com/docs/concepts/event-sourcing): decide and fold, streams and the log, write and read side, rules across aggregates
-- [Domains](https://kernable.com/docs/concepts/domains): what a domain holds, its rules, services and apps, a code layout
-- [How the pieces fit](https://kernable.com/docs/concepts/pieces): aggregates, read models, reactors, middleware and processes together, on one example
-- [Order and consistency](https://kernable.com/docs/concepts/ordering): one command per aggregate, listener order, who counts, settling
-- [Unique keys and conditions](https://kernable.com/docs/concepts/uniqueness): unique keys and facts an aggregate holds, requirements by ID or by key (also absent), checked by the kernel at commit
-- [Trust](https://kernable.com/docs/concepts/trust): keys, grants, signatures, the hash chain, what if something is compromised
-- [Compliance](https://kernable.com/docs/concepts/compliance): the technical controls kernable covers for ISO 27001, SOC 2, PCI DSS, HIPAA, GoBD, the GDPR, NIS2 and DORA, and where it stops
-- [Queries and middleware](https://kernable.com/docs/concepts/queries-and-middleware): every read through the kernel, middleware before and after, the request context
-- [Business processes](https://kernable.com/docs/concepts/processes): flows across commands, events and queries, run by the kernel: cases, waits, timeouts, incidents
-- [Data over time](https://kernable.com/docs/concepts/data): where kernable keeps what, event versions, the vault, snapshots
-- [Failures and recovery](https://kernable.com/docs/concepts/failures): what happens when something fails, guarantees, finding the cause
-- [Compared with other systems](https://kernable.com/docs/concepts/comparison): kernable next to event stores, event sourcing frameworks, logs and a database with an outbox
+- [How kernable works](https://kernable.com/docs/build/how-it-works): what the kernel does and what your processes do; commands, events and queries; aggregates, read models, reactors, middleware and processes; a command's way and a query's way
+- [Event sourcing in kernable](https://kernable.com/docs/build/event-sourcing): decide and fold, streams and the log, write and read side, rules across aggregates
+- [Domains](https://kernable.com/docs/build/domains): what a domain holds, its rules, services and apps, a code layout
+- [Order and consistency](https://kernable.com/docs/build/consistency): one command per aggregate, listener order, who counts, settling; unique keys and facts an aggregate holds, requirements by ID or by key (also absent), checked by the kernel at commit
+- [Queries and middleware](https://kernable.com/docs/build/queries-and-middleware): every read through the kernel, middleware before and after, the request context
+- [Business processes](https://kernable.com/docs/build/processes): flows across commands, events and queries, run by the kernel: cases, waits, timeouts, incidents; an example from start to end
+- [Data over time](https://kernable.com/docs/build/data): where kernable keeps what, event versions, the vault, snapshots
+- [Compared with other systems](https://kernable.com/docs/build/comparison): kernable next to event stores, event sourcing frameworks, logs and a database with an outbox
 
-## How-to guides
+## Build: guides
 
-- [Deploy and upgrade](https://kernable.com/docs/how-to/deploy), [Back up and restore](https://kernable.com/docs/how-to/backup), [Move a kernel](https://kernable.com/docs/how-to/export), [Run a standby](https://kernable.com/docs/how-to/standby), [Run a listener on several machines](https://kernable.com/docs/how-to/instances), [Run a node from one file](https://kernable.com/docs/how-to/node), [Run kernable on your own servers](https://kernable.com/docs/how-to/self-host), [Share tenants across kernels](https://kernable.com/docs/how-to/partitions), [Monitor kernable](https://kernable.com/docs/how-to/monitor), [Mutual TLS](https://kernable.com/docs/how-to/tls), [Keys per service](https://kernable.com/docs/how-to/keys)
-- [Change an event's format](https://kernable.com/docs/how-to/event-versions), [Rebuild a read model](https://kernable.com/docs/how-to/rebuild-read-model), [Remove a listener or aggregate](https://kernable.com/docs/how-to/remove-listener), [Test your domain](https://kernable.com/docs/how-to/test-domain), [Schedule a command](https://kernable.com/docs/how-to/schedule)
-- [Handle an erasure request](https://kernable.com/docs/how-to/erasure), [Passwords and other secrets](https://kernable.com/docs/how-to/secrets), [Store files and cache values](https://kernable.com/docs/how-to/data-and-cache), [Write an SDK](https://kernable.com/docs/how-to/new-sdk)
+- [Test your domain](https://kernable.com/docs/build/test-domain), [Schedule a command](https://kernable.com/docs/build/schedule), [Passwords and other secrets](https://kernable.com/docs/build/secrets), [Store files and cache values](https://kernable.com/docs/build/data-and-cache), [AI agents over MCP](https://kernable.com/docs/build/mcp)
+- [Change an event's format](https://kernable.com/docs/build/event-versions), [Rebuild a read model](https://kernable.com/docs/build/rebuild-read-model), [Remove a listener or aggregate](https://kernable.com/docs/build/remove-listener)
+- [Kits](https://kernable.com/docs/build/kits/): tenants, accounts and sessions, identities, groups, invitations and authorization, ready to use; [Getting started](https://kernable.com/docs/build/kits/getting-started), [Your API: KitApi](https://kernable.com/docs/build/kits/api), [Recipes](https://kernable.com/docs/build/kits/recipes), [Tenancy](https://kernable.com/docs/build/kits/tenancy), [Accounts and sessions](https://kernable.com/docs/build/kits/account), [Identities](https://kernable.com/docs/build/kits/identity), [Groups](https://kernable.com/docs/build/kits/group), [Invitations](https://kernable.com/docs/build/kits/invitation), [Authorization](https://kernable.com/docs/build/kits/authorization)
 
-## Kits
+## Run
 
-- [The kit](https://kernable.com/docs/kits/): tenants, accounts and sessions, identities, groups, invitations and authorization, ready to use; [Getting started](https://kernable.com/docs/kits/getting-started), [Your API: KitApi](https://kernable.com/docs/kits/api), [Recipes](https://kernable.com/docs/kits/recipes)
-- [Tenancy](https://kernable.com/docs/kits/tenancy), [Accounts and sessions](https://kernable.com/docs/kits/account), [Identities](https://kernable.com/docs/kits/identity), [Groups](https://kernable.com/docs/kits/group), [Invitations](https://kernable.com/docs/kits/invitation), [Authorization](https://kernable.com/docs/kits/authorization)
+- [Run kernable on your own servers](https://kernable.com/docs/run/self-host): a bare Linux machine to a node that starts with it; [Deploy, upgrade and roll back](https://kernable.com/docs/run/deploy): memberships, kernel upgrades, deployments side by side; [Monitor kernable](https://kernable.com/docs/run/monitor)
+- [Back up, restore and move](https://kernable.com/docs/run/backup), [Previews and copies](https://kernable.com/docs/run/previews), [Failures and recovery](https://kernable.com/docs/run/failures): what happens when something fails, guarantees, finding the cause
+- [Trust and keys](https://kernable.com/docs/run/keys): keys, grants, signatures, the hash chain, what if something is compromised, keys per service; [Mutual TLS](https://kernable.com/docs/run/tls), [Handle an erasure request](https://kernable.com/docs/run/erasure)
+- [Compliance](https://kernable.com/docs/run/compliance): the technical controls kernable covers for ISO 27001, SOC 2, PCI DSS, HIPAA, GoBD, the GDPR, NIS2 and DORA, and where it stops
+- [Run a standby](https://kernable.com/docs/run/standby), [Run read-only copies](https://kernable.com/docs/run/readers) (also a listener on several machines), [Relays](https://kernable.com/docs/run/relays), [Share tenants across kernels](https://kernable.com/docs/run/partitions)
+
+## kernable Cloud
+
+- [kernable Cloud](https://kernable.com/docs/cloud/): a sealed EU copy of your kernels, with backups and monitoring; how it works, Preview Access (what is open and what is not: https://kernable.com/open/); [Getting started](https://kernable.com/docs/cloud/getting-started), [Link your kernels](https://kernable.com/docs/cloud/link-kernels), [Hosted kernels](https://kernable.com/docs/cloud/hosted-kernels), [Security, teams and tokens](https://kernable.com/docs/cloud/security), [Operate](https://kernable.com/docs/cloud/operate): monitoring, backups, usage and prices, troubleshooting, leaving
 
 ## Reference
 
 - [TypeScript SDK](https://kernable.com/docs/reference/sdk-typescript), [Python SDK](https://kernable.com/docs/reference/sdk-python), [Rust SDK](https://kernable.com/docs/reference/sdk-rust), [Go SDK](https://kernable.com/docs/reference/sdk-go)
-- [kernable start](https://kernable.com/docs/reference/configuration), [CLI](https://kernable.com/docs/reference/cli), [Errors](https://kernable.com/docs/reference/errors), [Metrics and health](https://kernable.com/docs/reference/metrics)
-- [Protocol](https://kernable.com/docs/reference/protocol), [Signatures](https://kernable.com/docs/reference/signing)
+- [kernable start](https://kernable.com/docs/reference/configuration), [CLI](https://kernable.com/docs/reference/cli), [Errors](https://kernable.com/docs/reference/errors), [Metrics and health](https://kernable.com/docs/reference/metrics), [kernable node and project.toml](https://kernable.com/docs/reference/node), [Managed nodes](https://kernable.com/docs/reference/managed-node), [Benchmarks](https://kernable.com/docs/reference/benchmarks)
+- [Protocol](https://kernable.com/docs/reference/protocol), [Signatures](https://kernable.com/docs/reference/signing), [Write an SDK](https://kernable.com/docs/reference/new-sdk)
+- [Cloud API](https://kernable.com/docs/reference/cloud-api), [Cloud CLI](https://kernable.com/docs/reference/cloud-cli)

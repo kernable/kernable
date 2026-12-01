@@ -52,7 +52,7 @@ only: the team's owner accepts the [terms](https://kernable.cloud/terms/), with 
 with `--business` acting for it (in the console: **Terms** on the team's page). The
 [privacy policy](https://kernable.cloud/privacy/) says what kernable keeps about you. On the payment page (Stripe), the
 team's owner subscribes: €149 a month, excluding VAT, with your VAT ID if you have one
-([prices](/cloud/usage)). In the console, the same is **Set up billing** on the team's page.
+([prices](/cloud/operate#usage-and-prices)). In the console, the same is **Set up billing** on the team's page.
 `kernable cloud whoami` lists what is still missing for each team.
 
 ## 5. Your first project

@@ -164,7 +164,7 @@ Never change or delete stored events. Raise the version and add an upcast from e
 
 ## 4. Python, Rust and Go
 
-Same concepts, same order of arguments. The tested examples in all four languages: https://kernable.com/docs/tutorial/getting-started
+Same concepts, same order of arguments. The tested examples in all four languages: https://kernable.com/docs/start/getting-started
 
 | | TypeScript | Python | Rust | Go |
 |---|---|---|---|---|
@@ -230,7 +230,7 @@ Never:
 
 ## 8. Where to read more
 
-- Concepts: https://kernable.com/docs/concepts/ (architecture, event sourcing, domains, ordering, trust, queries and middleware, data, failures)
-- How-to guides: https://kernable.com/docs/how-to/
+- Build (how kernable works, guides, kits): https://kernable.com/docs/build/ (architecture, event sourcing, domains, ordering, queries and middleware, processes, data)
+- Run (deploy, back up, monitor, security, availability): https://kernable.com/docs/run/
 - Reference (SDKs, CLI, flags, protocol, errors): https://kernable.com/docs/reference/
 - Everything in one file: https://kernable.com/docs/llms-full.txt

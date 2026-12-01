@@ -299,7 +299,7 @@ diagrams.saga = {
 
 /* ------------------------------------------------------------------
    pieces — how commands, events, read models, reactors and a process work together,
-   on one account's onboarding (concepts/pieces.md)
+   on one account's onboarding (build/pieces.md)
 ------------------------------------------------------------------ */
 diagrams.pieces = {
   w: 760, h: 320,

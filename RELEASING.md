@@ -79,5 +79,5 @@ The text of 0.1.0, the first public release:
 > partitions, continuous backups and a web UI. MIT licensed.
 >
 > Install: `curl -fsSL https://kernable.com/install.sh | sh` · Start here:
-> https://kernable.com/docs/tutorial/getting-started · Before 1.0 the API and the formats may
+> https://kernable.com/docs/start/getting-started · Before 1.0 the API and the formats may
 > still change; each release says how.

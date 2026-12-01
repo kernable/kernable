@@ -6,7 +6,7 @@
 go get github.com/kernable/kernable/sdks/go
 ```
 
-Go 1.26 or newer; no protoc (the generated protocol code is part of the module). A kernel to connect to: `kernable start --dev` (see [Getting started](../tutorial/getting-started)).
+Go 1.26 or newer; no protoc (the generated protocol code is part of the module). A kernel to connect to: `kernable start --dev` (see [Getting started](../start/getting-started)).
 
 A cart aggregate, a read model that answers a query, and a client that submits and reads back, in one process:
 

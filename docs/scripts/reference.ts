@@ -45,10 +45,10 @@ function configReference(): string {
   });
   // Sections of the page; a flag in none of them lands in "Other", so none goes missing.
   const sections: [string, string, string[]][] = [
-    ["Trust", "Which keys the kernel trusts, and its own key: one per kernel, from which its vault key is derived too ([Manage keys](../how-to/keys#the-instance-key)).", ["--root", "--instance-key"]],
-    ["Stores", "Where the kernel keeps what. A store URL names a backend: `sqlite:<path>` (or a bare path) or `memory:` (SQLite in memory); the data service's files are a directory, `file:<directory>`. `memory:` keeps nothing across a restart and is for tests. What to back up: [Back up and restore](../how-to/backup).", ["--store", "--durability", "--snapshots", "--vault-store", "--data-store", "--cache-store"]],
-    ["Network", "Where the kernel listens. Plain TCP only on a loopback address; anything else needs mutual TLS ([Set up TLS](../how-to/tls)). The metrics and UI addresses serve plain HTTP with no login ([Monitor kernable](../how-to/monitor)).", ["--listen", "--tls-cert", "--tls-key", "--tls-client-ca", "--metrics-listen", "--ui-listen"]],
-    ["Timeouts and intervals", "A timeout ends the wait, not the work: what happens then is in each row and in [Failures and recovery](../concepts/failures).", ["--lease-ttl-ms", "--checkpoint-interval-ms", "--submit-timeout-ms", "--settle-timeout-ms", "--query-timeout-ms", "--middleware-timeout-ms", "--drain-timeout-ms"]],
+    ["Trust", "Which keys the kernel trusts, and its own key: one per kernel, from which its vault key is derived too ([Manage keys](../run/keys#the-instance-key)).", ["--root", "--instance-key"]],
+    ["Stores", "Where the kernel keeps what. A store URL names a backend: `sqlite:<path>` (or a bare path) or `memory:` (SQLite in memory); the data service's files are a directory, `file:<directory>`. `memory:` keeps nothing across a restart and is for tests. What to back up: [Back up and restore](../run/backup).", ["--store", "--durability", "--snapshots", "--vault-store", "--data-store", "--cache-store"]],
+    ["Network", "Where the kernel listens. Plain TCP only on a loopback address; anything else needs mutual TLS ([Set up TLS](../run/tls)). The metrics and UI addresses serve plain HTTP with no login ([Monitor kernable](../run/monitor)).", ["--listen", "--tls-cert", "--tls-key", "--tls-client-ca", "--metrics-listen", "--ui-listen"]],
+    ["Timeouts and intervals", "A timeout ends the wait, not the work: what happens then is in each row and in [Failures and recovery](../run/failures).", ["--lease-ttl-ms", "--checkpoint-interval-ms", "--submit-timeout-ms", "--settle-timeout-ms", "--query-timeout-ms", "--middleware-timeout-ms", "--drain-timeout-ms"]],
     ["Limits", "What the kernel takes on at most, so that no client, service or connection can exhaust its memory or capacity. Beyond a limit it refuses with `RESOURCE_EXHAUSTED` (a connection beyond `--max-connections` is closed) and counts the refusal in `kernable_refused_total` ([Metrics](./metrics)). Every limit is at least 1.", ["--max-connections", "--max-streams-per-connection", "--max-message-bytes", "--handshake-timeout-ms", "--max-queued-commands", "--max-queued-per-aggregate", "--max-queued-bytes", "--max-requests-per-key", "--max-subscriptions-per-key", "--max-listeners-per-key", "--max-cache-bytes", "--max-data-bytes"]],
   ];
   const placed = new Set(sections.flatMap(([, , names]) => names));
@@ -69,11 +69,11 @@ The kernel takes its settings as flags of \`kernable start\`. Every flag has an 
 kernable start --root root.pub --store sqlite:kernable.db --listen 127.0.0.1:7233
 \`\`\`
 
-The kernel holds no keys of services and no permissions: it trusts the root keys, and a root key says with a grant what each key may do ([Trust](../concepts/trust), [Manage keys](../how-to/keys)). SIGHUP (Unix) reads the instance key file again; every other change needs a restart.
+The kernel holds no keys of services and no permissions: it trusts the root keys, and a root key says with a grant what each key may do ([Trust](../run/keys), [Manage keys](../run/keys#keys-per-service-and-changing-a-key)). SIGHUP (Unix) reads the instance key file again; every other change needs a restart.
 
 **\`--dev\`** is for trying kernable out on one machine. It creates whatever is missing of \`root.key\`, \`instance.key\`, \`app.key\` and \`app.grant\` in the working directory, with a grant that lets \`app.key\` do everything. Unless you set them by flag or variable, it then uses \`--root root.pub\` and \`--ui-listen 127.0.0.1:7234\`. Every other flag keeps its default. In production, start with \`--root\` and grant each service only what it needs.
 
-**Logs** go to stderr. \`KERNABLE_LOG\` sets the filter (default \`info\`) and \`KERNABLE_LOG_FORMAT=json\` writes JSON ([Monitor kernable](../how-to/monitor#logs)).
+**Logs** go to stderr. \`KERNABLE_LOG\` sets the filter (default \`info\`) and \`KERNABLE_LOG_FORMAT=json\` writes JSON ([Monitor kernable](../run/monitor#logs)).
 
 ${tables.join("\n")}`;
 }
@@ -226,7 +226,7 @@ function protoReference(): string {
   flush();
   return `${HEADER}# Protocol
 
-The kernel speaks gRPC over a Unix socket or TCP (with mutual TLS), package \`kernable.v1\`. This page is generated from the comments in \`proto/kernable/v1/kernable.proto\`. The byte layouts of everything that is signed are in [Signatures](./signing), rejection codes and status codes in [Errors](./errors). To implement a client in another language, follow [Write an SDK](../how-to/new-sdk).
+The kernel speaks gRPC over a Unix socket or TCP (with mutual TLS), package \`kernable.v1\`. This page is generated from the comments in \`proto/kernable/v1/kernable.proto\`. The byte layouts of everything that is signed are in [Signatures](./signing), rejection codes and status codes in [Errors](./errors). To implement a client in another language, follow [Write an SDK](./new-sdk).
 
 ## How to read this page
 
@@ -276,11 +276,11 @@ function metricsReference(): string {
   );
   return `${HEADER}# Metrics and health
 
-With \`--metrics-listen 127.0.0.1:9233\` the kernel serves plain HTTP with no login on that address, so bind it to a private one. How to use it for health checks, alerts and graphs: [Monitor kernable](../how-to/monitor).
+With \`--metrics-listen 127.0.0.1:9233\` the kernel serves plain HTTP with no login on that address, so bind it to a private one. How to use it for health checks, alerts and graphs: [Monitor kernable](../run/monitor).
 
 - \`GET /metrics\`: Prometheus text format, below.
 - \`GET /health\`: 200 while the process runs.
-- \`GET /ready\`: 200 once every aggregate that counts has a worker connected and every listener that counts is connected and has caught up (see [Who counts](../concepts/ordering#who-counts)), else 503 naming the workers or listeners it waits for.
+- \`GET /ready\`: 200 once every aggregate that counts has a worker connected and every listener that counts is connected and has caught up (see [Who counts](../build/consistency#who-counts)), else 503 naming the workers or listeners it waits for.
 
 Counters and durations count since the kernel started and begin at 0 again after a restart. Durations are summaries without quantiles, in seconds: \`<name>_sum\` and \`<name>_count\`. The \`outcome\` label takes the values named in the description; the \`listener\` label is a listener's name, for every registered listener, connected or not.
 
@@ -290,7 +290,7 @@ ${rows.join("\n")}
 
 ## kernable node
 
-With \`metrics-listen\` in its \`[node]\` section, \`kernable node\` serves \`GET /metrics\` too, a line per child (the kernel, the backup follower, each service), named by the \`child\` label ([Run a node from one file](../how-to/node#metrics)).
+With \`metrics-listen\` in its \`[node]\` section, \`kernable node\` serves \`GET /metrics\` too, a line per child (the kernel, the backup follower, each service), named by the \`child\` label ([Run a node from one file](./node#metrics)).
 
 | Metric | Type | Labels | Description |
 |---|---|---|---|
@@ -348,7 +348,7 @@ The SDK needs Node.js ≥ 22.18, which runs TypeScript files directly (\`node ap
 
 ## In one file
 
-A cart aggregate run by a worker, a read model that counts its items, a submit and a query. Start a kernel with \`kernable start --dev\` first; it creates the \`app.key\` the client signs with ([Getting started](../tutorial/getting-started)).
+A cart aggregate run by a worker, a read model that counts its items, a submit and a query. Start a kernel with \`kernable start --dev\` first; it creates the \`app.key\` the client signs with ([Getting started](../start/getting-started)).
 
 \`\`\`ts
 import { Kernable, Rejected, domain } from "@kernable/sdk";
@@ -395,9 +395,9 @@ In a real service, the worker and the read model run as one app, \`await kernabl
 
 ## How this page is ordered
 
-The items are generated from the TSDoc in \`sdks/typescript/src\`, in source order: errors (\`Rejected\`, \`NotSettled\`), what handlers get (\`RequestContext\`, \`CommandContext\`, \`QueryContext\`, \`ListenerContext\`, \`StoredEvent\`, \`Outcome\`), the definitions (\`domain()\`, [\`Domain\`](#domain), [\`Aggregate\`](#aggregate), \`EventSchema\`, \`CommandSchema\`), the client ([\`Kernable\`](#kernable), [\`App\`](#app), \`Data\`, \`Cache\`, \`Subscription\`), the processes ([\`Listener\`](#listener), \`ListenerHandle\`, \`Worker\`), the read model [\`Store\`](#store), and MCP for AI agents (\`ToolOptions\`, \`McpOptions\`, \`McpServer\`, \`approvalsDomain()\`, \`approve()\`; see [AI agents over MCP](../how-to/mcp)). Each item lists its public members with their signatures; an interface named \`...Options\` holds the options of the method or class it is named after (\`SubmitOptions\` for \`Kernable.submit\`, \`ListenerOptions\` for \`Domain.readModel\` and \`Domain.reactor\`).
+The items are generated from the TSDoc in \`sdks/typescript/src\`, in source order: errors (\`Rejected\`, \`NotSettled\`), what handlers get (\`RequestContext\`, \`CommandContext\`, \`QueryContext\`, \`ListenerContext\`, \`StoredEvent\`, \`Outcome\`), the definitions (\`domain()\`, [\`Domain\`](#domain), [\`Aggregate\`](#aggregate), \`EventSchema\`, \`CommandSchema\`), the client ([\`Kernable\`](#kernable), [\`App\`](#app), \`Data\`, \`Cache\`, \`Subscription\`), the processes ([\`Listener\`](#listener), \`ListenerHandle\`, \`Worker\`), the read model [\`Store\`](#store), and MCP for AI agents (\`ToolOptions\`, \`McpOptions\`, \`McpServer\`, \`approvalsDomain()\`, \`approve()\`; see [AI agents over MCP](../build/mcp)). Each item lists its public members with their signatures; an interface named \`...Options\` holds the options of the method or class it is named after (\`SubmitOptions\` for \`Kernable.submit\`, \`ListenerOptions\` for \`Domain.readModel\` and \`Domain.reactor\`).
 
-The concepts behind the terms used here: [Event sourcing](../concepts/event-sourcing) (aggregates, commands, events), [Order and consistency](../concepts/ordering) (settled and committed, order, which listeners count, dynamic and live listeners), [Queries and middleware](../concepts/queries-and-middleware), [Data over time](../concepts/data) (event versions and upcasts, the vault, stores) and [Trust](../concepts/trust) (keys and grants).
+The concepts behind the terms used here: [Event sourcing](../build/event-sourcing) (aggregates, commands, events), [Order and consistency](../build/consistency) (settled and committed, order, which listeners count, dynamic and live listeners), [Queries and middleware](../build/queries-and-middleware), [Data over time](../build/data) (event versions and upcasts, the vault, stores) and [Trust](../run/keys) (keys and grants).
 
 ## Reference
 
@@ -507,7 +507,7 @@ cargo add serde --features derive
 cargo add tokio --features macros,rt-multi-thread
 \`\`\`
 
-Rust ${rustVersion()} or newer (edition 2024), on Tokio. A kernel to connect to: \`kernable start --dev\` (see [Getting started](../tutorial/getting-started)).
+Rust ${rustVersion()} or newer (edition 2024), on Tokio. A kernel to connect to: \`kernable start --dev\` (see [Getting started](../start/getting-started)).
 
 A cart aggregate, a read model that answers a query, and a client that submits and reads back, in one process:
 
@@ -605,7 +605,7 @@ function goReference(): string {
 go get github.com/kernable/kernable/sdks/go
 \`\`\`
 
-Go ${version} or newer; no protoc (the generated protocol code is part of the module). A kernel to connect to: \`kernable start --dev\` (see [Getting started](../tutorial/getting-started)).
+Go ${version} or newer; no protoc (the generated protocol code is part of the module). A kernel to connect to: \`kernable start --dev\` (see [Getting started](../start/getting-started)).
 
 A cart aggregate, a read model that answers a query, and a client that submits and reads back, in one process:
 
@@ -728,7 +728,7 @@ const generated: Record<string, () => string> = {
   "reference/sdk-python.md": pyReference,
   "reference/sdk-rust.md": rustReference,
   "reference/sdk-go.md": goReference,
-  ...Object.fromEntries(KIT_DOMAINS.map((d) => [`kits/generated/${d}.md`, () => kitReference(d)])),
+  ...Object.fromEntries(KIT_DOMAINS.map((d) => [`build/kits/generated/${d}.md`, () => kitReference(d)])),
 };
 
 const check = process.argv.includes("--check");

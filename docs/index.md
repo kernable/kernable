@@ -9,20 +9,21 @@ hero:
   actions:
     - theme: brand
       text: Get started
-      link: /tutorial/getting-started
-    - theme: alt
-      text: Reference
-      link: /reference/
+      link: /start/getting-started
     - theme: alt
       text: Source on GitHub
       link: https://github.com/kernable/kernable
 features:
-  - title: Any language
-    details: Aggregates, read models and reactors run in your own processes and talk to the kernel over gRPC. TypeScript, Python, Rust and Go SDKs share one API.
-  - title: Read your own writes
-    details: A submit returns once every listener has processed the command's events, in a fixed order, so the next query already sees them.
-  - title: Signed and verifiable
-    details: Every command, result and query is signed; stored events form a hash chain with signed checkpoints. kernable verify checks it all.
-  - title: Personal data, deletable
-    details: Marked fields go to an encrypted vault instead of the immutable log. An erasing event removes a person's data everywhere.
+  - title: Start
+    details: Getting started in ten minutes, then a whole shop in eleven parts, in TypeScript, Python, Rust and Go.
+    link: /start/
+  - title: Build
+    details: How kernable works, writing and changing your application, and kits for tenants, accounts and roles.
+    link: /build/
+  - title: Run
+    details: Your own servers, deployments and rollbacks, backups, monitoring, keys, standbys and read-only copies.
+    link: /run/
+  - title: kernable Cloud
+    details: A sealed copy of your kernels in the EU, with backups, monitoring and readers anywhere. In Preview Access.
+    link: /cloud/
 ---

@@ -8,15 +8,15 @@ The kernel takes its settings as flags of `kernable start`. Every flag has an en
 kernable start --root root.pub --store sqlite:kernable.db --listen 127.0.0.1:7233
 ```
 
-The kernel holds no keys of services and no permissions: it trusts the root keys, and a root key says with a grant what each key may do ([Trust](../concepts/trust), [Manage keys](../how-to/keys)). SIGHUP (Unix) reads the instance key file again; every other change needs a restart.
+The kernel holds no keys of services and no permissions: it trusts the root keys, and a root key says with a grant what each key may do ([Trust](../run/keys), [Manage keys](../run/keys#keys-per-service-and-changing-a-key)). SIGHUP (Unix) reads the instance key file again; every other change needs a restart.
 
 **`--dev`** is for trying kernable out on one machine. It creates whatever is missing of `root.key`, `instance.key`, `app.key` and `app.grant` in the working directory, with a grant that lets `app.key` do everything. Unless you set them by flag or variable, it then uses `--root root.pub` and `--ui-listen 127.0.0.1:7234`. Every other flag keeps its default. In production, start with `--root` and grant each service only what it needs.
 
-**Logs** go to stderr. `KERNABLE_LOG` sets the filter (default `info`) and `KERNABLE_LOG_FORMAT=json` writes JSON ([Monitor kernable](../how-to/monitor#logs)).
+**Logs** go to stderr. `KERNABLE_LOG` sets the filter (default `info`) and `KERNABLE_LOG_FORMAT=json` writes JSON ([Monitor kernable](../run/monitor#logs)).
 
 ## Trust
 
-Which keys the kernel trusts, and its own key: one per kernel, from which its vault key is derived too ([Manage keys](../how-to/keys#the-instance-key)).
+Which keys the kernel trusts, and its own key: one per kernel, from which its vault key is derived too ([Manage keys](../run/keys#the-instance-key)).
 
 | Flag | Variable | Default | Description |
 |---|---|---|---|
@@ -25,7 +25,7 @@ Which keys the kernel trusts, and its own key: one per kernel, from which its va
 
 ## Stores
 
-Where the kernel keeps what. A store URL names a backend: `sqlite:<path>` (or a bare path) or `memory:` (SQLite in memory); the data service's files are a directory, `file:<directory>`. `memory:` keeps nothing across a restart and is for tests. What to back up: [Back up and restore](../how-to/backup).
+Where the kernel keeps what. A store URL names a backend: `sqlite:<path>` (or a bare path) or `memory:` (SQLite in memory); the data service's files are a directory, `file:<directory>`. `memory:` keeps nothing across a restart and is for tests. What to back up: [Back up and restore](../run/backup).
 
 | Flag | Variable | Default | Description |
 |---|---|---|---|
@@ -38,7 +38,7 @@ Where the kernel keeps what. A store URL names a backend: `sqlite:<path>` (or a 
 
 ## Network
 
-Where the kernel listens. Plain TCP only on a loopback address; anything else needs mutual TLS ([Set up TLS](../how-to/tls)). The metrics and UI addresses serve plain HTTP with no login ([Monitor kernable](../how-to/monitor)).
+Where the kernel listens. Plain TCP only on a loopback address; anything else needs mutual TLS ([Set up TLS](../run/tls)). The metrics and UI addresses serve plain HTTP with no login ([Monitor kernable](../run/monitor)).
 
 | Flag | Variable | Default | Description |
 |---|---|---|---|
@@ -51,7 +51,7 @@ Where the kernel listens. Plain TCP only on a loopback address; anything else ne
 
 ## Timeouts and intervals
 
-A timeout ends the wait, not the work: what happens then is in each row and in [Failures and recovery](../concepts/failures).
+A timeout ends the wait, not the work: what happens then is in each row and in [Failures and recovery](../run/failures).
 
 | Flag | Variable | Default | Description |
 |---|---|---|---|

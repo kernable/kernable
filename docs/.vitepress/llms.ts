@@ -15,7 +15,7 @@ function links(items: Item[]): string[] {
   return items.flatMap((i) => [...(i.link ? [i.link] : []), ...links(i.items ?? [])]);
 }
 
-/** `/concepts/` → concepts/index.md, `/concepts/data` → concepts/data.md. */
+/** `/build/` → build/index.md, `/build/data` → build/data.md. */
 const fileOf = (link: string) => (link.endsWith("/") ? `${link.slice(1)}index.md` : `${link.slice(1)}.md`);
 
 /** The lines of `file` between `#region name` and `#endregion name`, or all of it, without region markers. */
@@ -47,6 +47,9 @@ function page(root: string, link: string): string {
         return [...(title ? [`${title}:`] : []), "```" + ext, region(join(root, file), name), "```"];
       }
       if (/^\s*<FlowDiagram\b/.test(line)) return [];
+      // A collapsed block keeps its title, as a bold line; other container markers go.
+      const details = line.match(/^:{3,}\s*details\s+(.+)$/);
+      if (details) return [`**${details[1]}**`];
       if (/^:{3,}/.test(line)) return [];
       return [line];
     })

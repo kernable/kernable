@@ -39,7 +39,7 @@ INTRO = '''# Python SDK
 pip install kernable-sdk
 ```
 
-Python ≥ 3.10; it brings `grpcio`, `protobuf` and `cryptography`. A kernel to connect to: `kernable start --dev` (see [Getting started](../tutorial/getting-started)).
+Python ≥ 3.10; it brings `grpcio`, `protobuf` and `cryptography`. A kernel to connect to: `kernable start --dev` (see [Getting started](../start/getting-started)).
 
 A cart aggregate, a read model that answers a query, and a client that submits and reads back, in one process:
 

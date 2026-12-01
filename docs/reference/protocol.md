@@ -2,7 +2,7 @@
 
 # Protocol
 
-The kernel speaks gRPC over a Unix socket or TCP (with mutual TLS), package `kernable.v1`. This page is generated from the comments in `proto/kernable/v1/kernable.proto`. The byte layouts of everything that is signed are in [Signatures](./signing), rejection codes and status codes in [Errors](./errors). To implement a client in another language, follow [Write an SDK](../how-to/new-sdk).
+The kernel speaks gRPC over a Unix socket or TCP (with mutual TLS), package `kernable.v1`. This page is generated from the comments in `proto/kernable/v1/kernable.proto`. The byte layouts of everything that is signed are in [Signatures](./signing), rejection codes and status codes in [Errors](./errors). To implement a client in another language, follow [Write an SDK](./new-sdk).
 
 ## How to read this page
 

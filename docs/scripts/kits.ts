@@ -1,4 +1,4 @@
-// Generates the reference part of each kit page (docs/kits/generated/<domain>.md) from the
+// Generates the reference part of each kit page (docs/build/kits/generated/<domain>.md) from the
 // TypeScript kit's sources, so the tables cannot drift from the code: per domain its aggregates
 // with unique keys and facts, its commands with their fields, the events they write, who may
 // send them and how they are refused, its events with their vault fields, its queries, and

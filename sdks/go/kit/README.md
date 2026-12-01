@@ -63,6 +63,6 @@ first platform administrator. `example/server.go` shows an HTTP API over `KitAPI
 The events are the contract other processes read (`_events.go` in each domain), the same as the
 other languages' kits: fields are camelCase in the log. `fixtures/` holds the cases every
 language's kit passes. Change a rule and its fixture together, and the tests tell you what else
-moved. Every domain, flow and setting is documented at https://kernable.com/docs/kits/, with a
+moved. Every domain, flow and setting is documented at https://kernable.com/docs/build/kits/, with a
 reference of its commands, events and queries; the design with every decision is
 `design/kits.md` in the kernable repository.

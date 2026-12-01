@@ -2,11 +2,11 @@
 
 # Metrics and health
 
-With `--metrics-listen 127.0.0.1:9233` the kernel serves plain HTTP with no login on that address, so bind it to a private one. How to use it for health checks, alerts and graphs: [Monitor kernable](../how-to/monitor).
+With `--metrics-listen 127.0.0.1:9233` the kernel serves plain HTTP with no login on that address, so bind it to a private one. How to use it for health checks, alerts and graphs: [Monitor kernable](../run/monitor).
 
 - `GET /metrics`: Prometheus text format, below.
 - `GET /health`: 200 while the process runs.
-- `GET /ready`: 200 once every aggregate that counts has a worker connected and every listener that counts is connected and has caught up (see [Who counts](../concepts/ordering#who-counts)), else 503 naming the workers or listeners it waits for.
+- `GET /ready`: 200 once every aggregate that counts has a worker connected and every listener that counts is connected and has caught up (see [Who counts](../build/consistency#who-counts)), else 503 naming the workers or listeners it waits for.
 
 Counters and durations count since the kernel started and begin at 0 again after a restart. Durations are summaries without quantiles, in seconds: `<name>_sum` and `<name>_count`. The `outcome` label takes the values named in the description; the `listener` label is a listener's name, for every registered listener, connected or not.
 
@@ -50,7 +50,7 @@ Counters and durations count since the kernel started and begin at 0 again after
 
 ## kernable node
 
-With `metrics-listen` in its `[node]` section, `kernable node` serves `GET /metrics` too, a line per child (the kernel, the backup follower, each service), named by the `child` label ([Run a node from one file](../how-to/node#metrics)).
+With `metrics-listen` in its `[node]` section, `kernable node` serves `GET /metrics` too, a line per child (the kernel, the backup follower, each service), named by the `child` label ([Run a node from one file](./node#metrics)).
 
 | Metric | Type | Labels | Description |
 |---|---|---|---|

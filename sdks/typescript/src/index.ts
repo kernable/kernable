@@ -164,7 +164,7 @@ export interface NewEvent {
  * every event a command causes. Middleware decides on it; `ListenerContext.follow()` passes it on
  * to follow-up commands. All fields are optional; what the sender fields hold is up to your
  * application. `attributes` are business data only, never security decisions. See
- * [The request context](../concepts/queries-and-middleware#the-request-context).
+ * [The request context](../build/queries-and-middleware#the-request-context).
  */
 export interface RequestContext {
   /** The sender's tenant, as your application defines it. */
@@ -714,7 +714,7 @@ type Upcast = (data: any) => unknown;
  * The payload format of one event type: its current version, the steps that bring older
  * payloads up to it, and which fields go to the vault. Create it with `Domain.event`; its
  * methods return it, so they chain. Events are stored as written and never changed; readers
- * upcast them. See [Data over time](../concepts/data).
+ * upcast them. See [Data over time](../build/data).
  *
  * ```ts
  * shopDomain.event("ItemAdded", 2).upcast(1, (d) => ({ sku: d.sku, count: d.qty }));
@@ -989,7 +989,7 @@ function upcast(events: Map<string, EventSchema> | undefined, domain: string, ty
  * Everything is defined on it: aggregates (`aggregate`), read models (`readModel`), reactors
  * (`reactor`), business processes (`process`), event versions and vault fields (`event`,
  * `command`). `Kernable.app` runs all of it and registers its processes; `Kernable.worker` and
- * `Kernable.listener` run parts. See [Domains](../concepts/domains).
+ * `Kernable.listener` run parts. See [Domains](../build/domains).
  *
  * ```ts
  * const shopDomain = domain("shop");
@@ -1636,7 +1636,7 @@ export class App {
  * What a service consists of, for `Kernable.apply`: its membership, which tells the kernel what
  * to wait for. What it lists counts (also before it ever connected); the service's other workers
  * and listeners are dynamic: they run, but nobody waits for them. See
- * [Who counts](../concepts/ordering#who-counts) and `Membership` in kernable.proto.
+ * [Who counts](../build/consistency#who-counts) and `Membership` in kernable.proto.
  *
  * ```ts
  * await kernable.apply({ service: "shop", workers: [cart], listeners: [carts], middlewares: [policy] });
@@ -1859,7 +1859,7 @@ export interface SubmitOptions {
    * From a listener's handler, only the listeners with a lower order count. `"committed"`: once
    * the events are stored; read with `QueryOptions.minPosition` to see them. To return once the
    * command is only queued, use `Kernable.enqueue`. See
-   * [Settling](../concepts/ordering#settling-reading-your-own-writes).
+   * [Settling](../build/consistency#settling-reading-your-own-writes).
    */
   wait?: "settled" | "committed";
   /** How long to wait for the connection and the outcome; default `Options.timeoutMs`. */
@@ -2061,7 +2061,7 @@ function backoff(ms: number, attempt: number): number {
  * A client of one kernel: it submits commands, asks queries, and runs workers and listeners
  * over its connection. Create one per process; the constructor reads the key, grant and TLS
  * files (see `Options`) and connects on the first call. Every request is signed with the key; the kernel checks it against the
- * key's grant (see [Trust](../concepts/trust)).
+ * key's grant (see [Trust](../run/keys)).
  *
  * ```ts
  * const kernable = new Kernable({ key: "app.key" }); // or new Kernable() with the defaults
@@ -2202,7 +2202,7 @@ export class Kernable {
    * the service. A middleware the new membership no longer lists stops checking. Throws if
    * neither `manifest.service` nor `Options.service` names a service, or for an invalid
    * `manifest.deployment`. See
-   * [Remove a listener](../how-to/remove-listener).
+   * [Remove a listener](../build/remove-listener).
    */
   async apply(manifest: Manifest): Promise<void> {
     const service = manifest.service ?? this.service;
@@ -2516,7 +2516,7 @@ export interface PutDataOptions extends DataOptions {
  * const { files, next } = await kernable.data.list("shop", "invoices/"); // up to 1,000; then { after: next }
  * ```
  *
- * See [Store files and cache values](../how-to/data-and-cache).
+ * See [Store files and cache values](../build/data-and-cache).
  */
 export class Data {
   private readonly clients: Partitioned;
@@ -2621,7 +2621,7 @@ export interface SetCacheOptions extends DataOptions {
  * if (value) rates = JSON.parse(new TextDecoder().decode(value));
  * ```
  *
- * See [Store files and cache values](../how-to/data-and-cache).
+ * See [Store files and cache values](../build/data-and-cache).
  */
 export class Cache {
   private readonly clients: Partitioned;
@@ -2772,7 +2772,7 @@ export class Subscription {
 /**
  * How a listener runs: its place in the order, where it starts, whether it is live, and where it
  * keeps its state. The second argument of `Domain.readModel` and `Domain.reactor`, which set the
- * defaults. See [Order and consistency](../concepts/ordering).
+ * defaults. See [Order and consistency](../build/consistency).
  *
  * ```ts
  * const carts = shopDomain.readModel("carts", { store: "sqlite:carts.db" });
@@ -3024,7 +3024,7 @@ export class Listener {
    * `handler(check, outcome, ctx)` gets the `Check`; after the request, also its `Outcome` (a command)
    * or `QueryOutcome` (a query); and a `MiddlewareContext` with the listener's store, if it has one. The key needs `check` for the types; if its service has a
    * membership, the membership must list it as a middleware (`Kernable.app` does that). Throws for a live listener, a malformed type, or a second
-   * middleware at the same `when`. See [Middleware](../concepts/queries-and-middleware#middleware).
+   * middleware at the same `when`. See [Middleware](../build/queries-and-middleware#middleware).
    */
   middleware(options: MiddlewareOptions, handler: MiddlewareHandler): this {
     if (this.options.live) throw new Error(`${this.name} is live: a live listener cannot be a middleware`);

@@ -53,13 +53,13 @@ cart.command("AddItem", (state, data: { sku: string; qty: number }) => {
 await new Kernable({ key: "app.key" }).worker(cart).run();
 ```
 
-The [getting-started guide](https://kernable.com/docs/tutorial/getting-started) goes on from here: a read model, a query that reads its own writes, and the same in Python, Rust and Go. A container image runs the same kernel, listening with mutual TLS outside the container (see `Dockerfile`).
+The [getting-started guide](https://kernable.com/docs/start/getting-started) goes on from here: a read model, a query that reads its own writes, and the same in Python, Rust and Go. A container image runs the same kernel, listening with mutual TLS outside the container (see `Dockerfile`).
 
 ## Documentation
 
 [kernable.com/docs](https://kernable.com/docs/), built from `docs/` (`make docs` serves it locally):
 
-- **Tutorials:** [getting started](https://kernable.com/docs/tutorial/getting-started) in ten minutes, and [build a shop](https://kernable.com/docs/tutorial/shop/) in ten parts, from the first command to sign-in and a business process.
+- **Tutorials:** [getting started](https://kernable.com/docs/start/getting-started) in ten minutes, and [build a shop](https://kernable.com/docs/start/shop/) in ten parts, from the first command to sign-in and a business process.
 - **Concepts:** architecture, order and consistency, trust, unique keys, personal data, business processes, failures.
 - **How-to guides:** deploying, standby and failover, partitions, backups, monitoring, TLS, keys, event versions, erasure requests, new SDKs.
 - **Kits:** the domains you copy into your project, with their commands, events and permissions.

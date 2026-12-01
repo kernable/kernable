@@ -10,7 +10,7 @@ The SDK needs Node.js ≥ 22.18, which runs TypeScript files directly (`node app
 
 ## In one file
 
-A cart aggregate run by a worker, a read model that counts its items, a submit and a query. Start a kernel with `kernable start --dev` first; it creates the `app.key` the client signs with ([Getting started](../tutorial/getting-started)).
+A cart aggregate run by a worker, a read model that counts its items, a submit and a query. Start a kernel with `kernable start --dev` first; it creates the `app.key` the client signs with ([Getting started](../start/getting-started)).
 
 ```ts
 import { Kernable, Rejected, domain } from "@kernable/sdk";
@@ -57,9 +57,9 @@ In a real service, the worker and the read model run as one app, `await kernable
 
 ## How this page is ordered
 
-The items are generated from the TSDoc in `sdks/typescript/src`, in source order: errors (`Rejected`, `NotSettled`), what handlers get (`RequestContext`, `CommandContext`, `QueryContext`, `ListenerContext`, `StoredEvent`, `Outcome`), the definitions (`domain()`, [`Domain`](#domain), [`Aggregate`](#aggregate), `EventSchema`, `CommandSchema`), the client ([`Kernable`](#kernable), [`App`](#app), `Data`, `Cache`, `Subscription`), the processes ([`Listener`](#listener), `ListenerHandle`, `Worker`), the read model [`Store`](#store), and MCP for AI agents (`ToolOptions`, `McpOptions`, `McpServer`, `approvalsDomain()`, `approve()`; see [AI agents over MCP](../how-to/mcp)). Each item lists its public members with their signatures; an interface named `...Options` holds the options of the method or class it is named after (`SubmitOptions` for `Kernable.submit`, `ListenerOptions` for `Domain.readModel` and `Domain.reactor`).
+The items are generated from the TSDoc in `sdks/typescript/src`, in source order: errors (`Rejected`, `NotSettled`), what handlers get (`RequestContext`, `CommandContext`, `QueryContext`, `ListenerContext`, `StoredEvent`, `Outcome`), the definitions (`domain()`, [`Domain`](#domain), [`Aggregate`](#aggregate), `EventSchema`, `CommandSchema`), the client ([`Kernable`](#kernable), [`App`](#app), `Data`, `Cache`, `Subscription`), the processes ([`Listener`](#listener), `ListenerHandle`, `Worker`), the read model [`Store`](#store), and MCP for AI agents (`ToolOptions`, `McpOptions`, `McpServer`, `approvalsDomain()`, `approve()`; see [AI agents over MCP](../build/mcp)). Each item lists its public members with their signatures; an interface named `...Options` holds the options of the method or class it is named after (`SubmitOptions` for `Kernable.submit`, `ListenerOptions` for `Domain.readModel` and `Domain.reactor`).
 
-The concepts behind the terms used here: [Event sourcing](../concepts/event-sourcing) (aggregates, commands, events), [Order and consistency](../concepts/ordering) (settled and committed, order, which listeners count, dynamic and live listeners), [Queries and middleware](../concepts/queries-and-middleware), [Data over time](../concepts/data) (event versions and upcasts, the vault, stores) and [Trust](../concepts/trust) (keys and grants).
+The concepts behind the terms used here: [Event sourcing](../build/event-sourcing) (aggregates, commands, events), [Order and consistency](../build/consistency) (settled and committed, order, which listeners count, dynamic and live listeners), [Queries and middleware](../build/queries-and-middleware), [Data over time](../build/data) (event versions and upcasts, the vault, stores) and [Trust](../run/keys) (keys and grants).
 
 ## Reference
 
@@ -127,7 +127,7 @@ Who sends a request and in which context: signed with the command or query and s
 every event a command causes. Middleware decides on it; `ListenerContext.follow()` passes it on
 to follow-up commands. All fields are optional; what the sender fields hold is up to your
 application. `attributes` are business data only, never security decisions. See
-[The request context](../concepts/queries-and-middleware#the-request-context).
+[The request context](../build/queries-and-middleware#the-request-context).
 
 - `senderTenant?: string`: The sender's tenant, as your application defines it.
 - `senderIdentity?: string`: The person or system the request is for: who middleware checks.
@@ -439,7 +439,7 @@ with it, so handlers deal with the `null`: `data: { email: Personal<string> }`.
 The payload format of one event type: its current version, the steps that bring older
 payloads up to it, and which fields go to the vault. Create it with `Domain.event`; its
 methods return it, so they chain. Events are stored as written and never changed; readers
-upcast them. See [Data over time](../concepts/data).
+upcast them. See [Data over time](../build/data).
 
 ```ts
 shopDomain.event("ItemAdded", 2).upcast(1, (d) => ({ sku: d.sku, count: d.qty }));
@@ -499,7 +499,7 @@ are named `domain.Type`. Create it with `domain(name)`.
 Everything is defined on it: aggregates (`aggregate`), read models (`readModel`), reactors
 (`reactor`), business processes (`process`), event versions and vault fields (`event`,
 `command`). `Kernable.app` runs all of it and registers its processes; `Kernable.worker` and
-`Kernable.listener` run parts. See [Domains](../concepts/domains).
+`Kernable.listener` run parts. See [Domains](../build/domains).
 
 ```ts
 const shopDomain = domain("shop");
@@ -613,7 +613,7 @@ await app.run(); // until app.stop()
 What a service consists of, for `Kernable.apply`: its membership, which tells the kernel what
 to wait for. What it lists counts (also before it ever connected); the service's other workers
 and listeners are dynamic: they run, but nobody waits for them. See
-[Who counts](../concepts/ordering#who-counts) and `Membership` in kernable.proto.
+[Who counts](../build/consistency#who-counts) and `Membership` in kernable.proto.
 
 ```ts
 await kernable.apply({ service: "shop", workers: [cart], listeners: [carts], middlewares: [policy] });
@@ -706,7 +706,7 @@ await kernable.submit({ domain: "shop", aggregateType: "cart", aggregateId: "c1"
 - `tenant?: string`: Default: the client's tenant (`Options.tenant`).
 - `id?: string`: The command ID and idempotency key: submitting the same ID again returns the original outcome instead of running the command twice. Default: a new UUID. Give retried commands, and every command a reactor submits, a fixed ID.
 - `context?: RequestContext`: Replaces the client's default context (`Options.context`); inside a listener, pass `ctx.follow()`. Its `correlationId` defaults to the command ID.
-- `wait?: "settled" | "committed"`: When `submit` returns. `"settled"` (default): once every listener that counts has processed the events, so the next query sees them; throws `NotSettled` after `--settle-timeout-ms`. From a listener's handler, only the listeners with a lower order count. `"committed"`: once the events are stored; read with `QueryOptions.minPosition` to see them. To return once the command is only queued, use `Kernable.enqueue`. See [Settling](../concepts/ordering#settling-reading-your-own-writes).
+- `wait?: "settled" | "committed"`: When `submit` returns. `"settled"` (default): once every listener that counts has processed the events, so the next query sees them; throws `NotSettled` after `--settle-timeout-ms`. From a listener's handler, only the listeners with a lower order count. `"committed"`: once the events are stored; read with `QueryOptions.minPosition` to see them. To return once the command is only queued, use `Kernable.enqueue`. See [Settling](../build/consistency#settling-reading-your-own-writes).
 - `timeoutMs?: number`: How long to wait for the connection and the outcome; default `Options.timeoutMs`.
 - `at?: Date | number`: `enqueue` only: a scheduled command, run at this time and not before (a `Date` or ms since epoch). The kernel stores it at once; the aggregate's other commands pass meanwhile, and middlewares check it now and again when it is due. Cancel it with `Kernable.cancel`.
 - `until?: Date | number`: `enqueue` only, with `at`: if it cannot run by this time (after an outage), it is rejected `expired`. Without `at`, the call throws.
@@ -738,7 +738,7 @@ loopback host (127.0.0.0/8, `localhost`, `::1`).
 A client of one kernel: it submits commands, asks queries, and runs workers and listeners
 over its connection. Create one per process; the constructor reads the key, grant and TLS
 files (see `Options`) and connects on the first call. Every request is signed with the key; the kernel checks it against the
-key's grant (see [Trust](../concepts/trust)).
+key's grant (see [Trust](../run/keys)).
 
 ```ts
 const kernable = new Kernable({ key: "app.key" }); // or new Kernable() with the defaults
@@ -755,7 +755,7 @@ differently: `submit` returns them in its `Outcome`, `query` throws `Rejected`.
 - `use(...domains: Domain[]): this`: Seals the vault fields of these domains' commands when submitting them (see `Domain.command`); without it, those fields go into the signed log in clear. Returns the client: `new Kernable().use(identityDomain)`.
 - `worker(...aggregates: Aggregate<any>[]): Worker`: A worker for these aggregates: `await kernable.worker(cart).run()` executes their commands until `stop()`. The kernel registers the aggregates when it connects: commands for an aggregate or command type no worker registered are refused. Start as many workers as you like; the kernel spreads commands over them, one at a time per aggregate. Without `Options.service` or a membership, the aggregates count as soon as they are registered.
 - `app(options: AppOptions): App`: An app made of whole domains: `run()` applies the service's membership (its domains' aggregates as workers, their read models and reactors as listeners, those that check requests as middlewares, live ones not listed; and their processes), then runs all of them and, once they are connected, registers the processes: `await kernable.app({ service: "shop", domains: [shopDomain] }).run()`. Throws if neither `options.service` nor `Options.service` names a service. One service is one app: two processes with the same service would replace each other's membership. To split a service over several processes, run `worker` and `listener` and `apply` the membership yourself.
-- `async apply(manifest: Manifest): Promise<void>`: Replaces the membership of a service (default: this process's): the workers, listeners and middlewares the kernel waits for, its processes, and free metadata. Apply it once per deploy, e.g. from a deploy script, not from every process: the newest apply wins, and an older one that arrives late is refused. The key needs `manage` for the service. A middleware the new membership no longer lists stops checking. Throws if neither `manifest.service` nor `Options.service` names a service, or for an invalid `manifest.deployment`. See [Remove a listener](../how-to/remove-listener).
+- `async apply(manifest: Manifest): Promise<void>`: Replaces the membership of a service (default: this process's): the workers, listeners and middlewares the kernel waits for, its processes, and free metadata. Apply it once per deploy, e.g. from a deploy script, not from every process: the newest apply wins, and an older one that arrives late is refused. The key needs `manage` for the service. A middleware the new membership no longer lists stops checking. Throws if neither `manifest.service` nor `Options.service` names a service, or for an invalid `manifest.deployment`. See [Remove a listener](../build/remove-listener).
 - `async registerProcess(process: ProcessBuilder | ProcessModel): Promise<ProcessVersion>`: Registers a business process with the kernel: its builder (`Domain.process`), whose `model()` it sends, or a model as is. Signed with this client's key, which needs a grant `process` for the process, `submit` for each command, `query` for each query and `listen` for each event the model names. A model equal to the newest version registers nothing (`new: false`); a different one becomes the next version, while running cases finish on theirs. `Kernable.app` registers the processes of its domains itself. Throws what `ProcessBuilder.model` throws, and the kernel's `INVALID_ARGUMENT` for a model it refuses, naming the process, the step and why. ```ts const { version, new: changed } = await kernable.registerProcess(fulfilment); ```
 - `async processAct(name: string, context: RequestContext): Promise<{ changed: boolean }>`: Sets as whom the process `name` (qualified: `shop.fulfilment`) acts: the sender tenant, identity and session of `context` go with every command and query the kernel's engine sends for it from now on; its correlation and causation stay the engine's. Without it a process acts as `process:<name>`. The identity kit calls it for each process it gives an identity; operator tooling may too. Idempotent: `changed` is false if the process acted so already. The key needs `process` for the process. Rejects with `NOT_FOUND` for a process never registered. ```ts await kernable.processAct("shop.fulfilment", { senderTenant: "platform", senderIdentity, senderSession: keyId }); ```
 - `async submit(options: SubmitOptions): Promise<Outcome>`: Runs a command and returns its outcome: `{ committed: true, events }`, or `{ committed: false, code, message }` if it was rejected (a rejection does not throw). By default it returns once the command settled, so a query right after it sees the events; see `SubmitOptions.wait`. Throws `NotSettled` if the command committed but did not settle in time. Idempotent on `options.id`. A scheduled command (`at`) has no outcome yet: enqueue it. Submitted again by its ID without `at`, it waits for the scheduled command's outcome; throws `NotDue` if the kernel answers that it is not due yet.
@@ -806,7 +806,7 @@ const file = await kernable.data.get("shop", "invoices/o1.pdf"); // { data, cont
 const { files, next } = await kernable.data.list("shop", "invoices/"); // up to 1,000; then { after: next }
 ```
 
-See [Store files and cache values](../how-to/data-and-cache).
+See [Store files and cache values](../build/data-and-cache).
 
 - `async put(domain: string, key: string, data: Uint8Array | string, options: PutDataOptions = {}): Promise<string>`: Stores `data` under `key`, replacing a file there; a string is stored as UTF-8. Resolves to the SHA-256 of the data (hex) as the kernel computed it: for an event to name.
 - `async get(domain: string, key: string, options: DataOptions = {}): Promise<{ data: Uint8Array; contentType: string; sha256: string } | undefined>`: The file under `key` with its SHA-256 (hex), or `undefined` if there is none.
@@ -843,7 +843,7 @@ const value = await kernable.cache.get("shop", "rates/EUR"); // Uint8Array or un
 if (value) rates = JSON.parse(new TextDecoder().decode(value));
 ```
 
-See [Store files and cache values](../how-to/data-and-cache).
+See [Store files and cache values](../build/data-and-cache).
 
 - `async set(domain: string, key: string, value: Uint8Array | string, options: SetCacheOptions = {}): Promise<void>`: Stores `value` under `key`, replacing a value there; a string is stored as UTF-8.
 - `async get(domain: string, key: string, options: DataOptions = {}): Promise<Uint8Array | undefined>`: The live value under `key`, or `undefined` if there is none or it expired.
@@ -870,7 +870,7 @@ after `position` when the stream drops; `done` resolves after `stop()`.
 
 How a listener runs: its place in the order, where it starts, whether it is live, and where it
 keeps its state. The second argument of `Domain.readModel` and `Domain.reactor`, which set the
-defaults. See [Order and consistency](../concepts/ordering).
+defaults. See [Order and consistency](../build/consistency).
 
 ```ts
 const carts = shopDomain.readModel("carts", { store: "sqlite:carts.db" });
@@ -947,7 +947,7 @@ carts
 - `query<D = any, R = unknown>(queryType: string, handler: (data: D, qry: QueryMeta, ctx: QueryContext) => R | Promise<R>): this`: Answers the query type `queryType`, of the own domain (`GetCart`) or another one (`orders.GetOrder`), from this listener's state. The kernel delivers queries in order with the events, so an answer reflects every event handled before it. `handler(data, qry, ctx)` gets the query's data, its `QueryMeta` and a `QueryContext`, and returns the answer (or a promise of it), sent as JSON. Throw `Rejected` to refuse; any other error refuses with `handler_error`. A handler cannot query its own listener (the answer would wait behind itself): the kernel refuses it. Throws for a malformed type.
 - `query<Q>(query: QueryClass<Q>, handler: (data: Fields<Q>, qry: QueryMeta, ctx: QueryContext) => AnswerOf<Q> | Promise<AnswerOf<Q>>): this`: The same with a query class: `query(GetCart, (data) => …)`, typed by its fields and its answer.
 - `query(query: string | QueryClass<unknown>, handler: (data: any, qry: QueryMeta, ctx: QueryContext) => unknown): this`
-- `middleware(options: MiddlewareOptions, handler: MiddlewareHandler): this`: Makes this listener a middleware: the kernel asks `handler` about every command, query, file and cache request of `options.types`, before accepting or routing it (or after, see `MiddlewareOptions.when`), in chain order, and only once this listener has caught up with the events. Throw `Rejected` to refuse; any other error refuses too. The registration is stored: while this listener is away, the kernel refuses those requests (`kernable listeners remove` unregisters it). The handler cannot submit or query what it checks itself (it would wait behind itself): the kernel refuses it. A listener has at most one middleware before and one after. `handler(check, outcome, ctx)` gets the `Check`; after the request, also its `Outcome` (a command) or `QueryOutcome` (a query); and a `MiddlewareContext` with the listener's store, if it has one. The key needs `check` for the types; if its service has a membership, the membership must list it as a middleware (`Kernable.app` does that). Throws for a live listener, a malformed type, or a second middleware at the same `when`. See [Middleware](../concepts/queries-and-middleware#middleware).
+- `middleware(options: MiddlewareOptions, handler: MiddlewareHandler): this`: Makes this listener a middleware: the kernel asks `handler` about every command, query, file and cache request of `options.types`, before accepting or routing it (or after, see `MiddlewareOptions.when`), in chain order, and only once this listener has caught up with the events. Throw `Rejected` to refuse; any other error refuses too. The registration is stored: while this listener is away, the kernel refuses those requests (`kernable listeners remove` unregisters it). The handler cannot submit or query what it checks itself (it would wait behind itself): the kernel refuses it. A listener has at most one middleware before and one after. `handler(check, outcome, ctx)` gets the `Check`; after the request, also its `Outcome` (a command) or `QueryOutcome` (a query); and a `MiddlewareContext` with the listener's store, if it has one. The key needs `check` for the types; if its service has a membership, the membership must list it as a middleware (`Kernable.app` does that). Throws for a live listener, a malformed type, or a second middleware at the same `when`. See [Middleware](../build/queries-and-middleware#middleware).
 
 ### ListenerHandle
 

@@ -38,7 +38,7 @@ other languages).
 
 `go run github.com/kernable/kernable/sdks/go/cmd/kernable-sdk@latest add kit` copies the kit
 (tenancy, accounts, identities, groups, invitations and authorization) into your module as code
-you own: see [Kits](https://kernable.com/docs/kits/) and [kit/README.md](kit/README.md).
+you own: see [Kits](https://kernable.com/docs/build/kits/) and [kit/README.md](kit/README.md).
 
 ## Develop
 

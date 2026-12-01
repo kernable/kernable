@@ -60,7 +60,7 @@ at once there too ([Replacing it](/cloud/link-kernels#replacing-it)).
 
 Each hosted kernel has 1 vCPU and 1 GB of memory. What it stores counts towards the storage your
 team's monthly fee includes, and what it sends to your services towards the GB sent, both shown
-as the project's partition `hosted` in its usage ([Usage and prices](/cloud/usage)).
+as the project's partition `hosted` in its usage ([Usage and prices](/cloud/operate#usage-and-prices)).
 
 ## Turn it off
 

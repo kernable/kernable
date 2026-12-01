@@ -92,7 +92,7 @@ The node gives the pusher the kernel's `root`, so it hands the copy key to new r
 `copy=<copy>`. The connection is TLS, the relay's certificate a public one: nothing to install. The pusher
 reconnects by itself after any failure. If the writer's history does not continue the copy (a
 writer restored from an older backup, say), the pusher pushes nothing and says so: the copy keeps
-its history. See [backups](/cloud/backups#if-your-writer-was-restored).
+its history. See [backups](/cloud/operate#if-your-writer-was-restored).
 
 ## 5. Readers at the copy
 
@@ -111,7 +111,7 @@ The keys: `--instance-key`, the reader's own, granted `read` and `copy`, which a
 checkpoints and seals its vault; `--reader-copy-key`, where the partition's copy key goes: the
 first time, the reader asks the writer's pusher for it through the relay and writes it there
 (mode 0600) once it arrives sealed to its key and signed by the writer's; `--primary-kernel-key`,
-the writer's public key (name both of a pair), to check its signed checkpoints. Every flag: [readers](/how-to/readers#_3-start-a-reader).
+the writer's public key (name both of a pair), to check its signed checkpoints. Every flag: [readers](/run/readers#_3-start-a-reader).
 
 A reader refuses queries while it is further behind the writer than `--reader-max-lag-ms` (30 s
 by default), and reports itself not ready while the writer is away.
