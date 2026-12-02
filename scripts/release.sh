@@ -201,8 +201,10 @@ step_push() {
 workflow_run() {
   local run=
   for _ in $(seq 30); do
-    run=$(gh run list -R "$REPO" --workflow release.yml --branch "$TAG" -L 5 --json databaseId,conclusion \
-      -q '[.[] | select(.conclusion != "cancelled")][0].databaseId // empty' 2>/dev/null || true)
+    # The tag picked here, not with --branch: GitHub's branch filter misses a run of a tag while
+    # it is queued (v0.6.0's, 2026-12-02).
+    run=$(gh run list -R "$REPO" --workflow release.yml -L 20 --json databaseId,conclusion,headBranch \
+      -q "[.[] | select(.headBranch == \"$TAG\" and .conclusion != \"cancelled\")][0].databaseId // empty" 2>/dev/null || true)
     [ -n "$run" ] && break
     sleep 10
   done
@@ -233,8 +235,8 @@ step_workflow() {
 step_binaries() {
   # The tag's workflow is not wanted now: it would wait for an approval that never comes.
   local run
-  run=$(gh run list -R "$REPO" --workflow release.yml --branch "$TAG" -L 1 --json databaseId,status \
-    -q '.[0] | select(.status != "completed") | .databaseId' 2>/dev/null || true)
+  run=$(gh run list -R "$REPO" --workflow release.yml -L 20 --json databaseId,status,headBranch \
+    -q "[.[] | select(.headBranch == \"$TAG\")][0] | select(.status != \"completed\") | .databaseId" 2>/dev/null || true)
   [ -z "$run" ] || { gh run cancel "$run" -R "$REPO" >/dev/null && echo "  cancelled the workflow run $run"; }
   rm -f "$DIST"/kernable-*.tar.gz "$DIST/SHA256SUMS"
   logged binaries "$ROOT/scripts/build-binaries.sh" "$VERSION"
