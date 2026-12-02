@@ -56,7 +56,7 @@ kernable cloud projects root shop finish
 ```
 
 If the root key **leaked**, end it at once: `kernable cloud projects root shop set new-root.pub
---now` (in the console: **Replace now**). Every change is in the team's audit log.
+--now` (in the console: **Replace now**). Every change is in the organization's audit log.
 
 ## 3. Link a partition
 
@@ -84,7 +84,7 @@ The writer runs with `--readers on` and `--instance-key writer.key`; a `[push]` 
 ```toml
 [push]
 to = "https://relay-eu.kernable.cloud:7400"
-copy = "acme.shop.eu"                # <team>.<project>.<partition>: `kernable cloud projects show` names it
+copy = "acme.shop.eu"                # <organization>.<project>.<partition>: `kernable cloud projects show` names it
 copy-key = "copy.key"
 ```
 

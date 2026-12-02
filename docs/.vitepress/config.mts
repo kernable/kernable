@@ -140,7 +140,7 @@ const SIDEBARS = {
         { text: "Getting started", link: "/cloud/getting-started" },
         { text: "Link your kernels", link: "/cloud/link-kernels" },
         { text: "Hosted kernels", link: "/cloud/hosted-kernels" },
-        { text: "Security, teams and tokens", link: "/cloud/security" },
+        { text: "Security, organizations and tokens", link: "/cloud/security" },
         { text: "Operate", link: "/cloud/operate" },
       ],
     },

@@ -593,10 +593,10 @@ Scripting:
                                           values.
 
 kernable Cloud:
-  kernable cloud login | logout | whoami | teams | members | tokens | projects | audit | usage
+  kernable cloud login | logout | whoami | organizations | members | tokens | projects | audit | usage
                                           Signs in to a kernable Cloud installation by device
-                                          code and manages its teams, members, CI tokens and
-                                          projects and reads a team's audit log through its
+                                          code and manages its organizations, members, CI tokens and
+                                          projects and reads an organization's audit log through its
                                           account API (--api <url>); kernable cloud help lists
                                           them all.
 

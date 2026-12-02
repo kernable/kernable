@@ -6,7 +6,7 @@
 //! there in any browser and approves, the CLI gets a session of its own. Its tokens are kept in
 //! the OS keychain where there is one (macOS `security`, Linux `secret-tool`), else in
 //! `~/.config/kernable/cloud.json`, readable by its owner only. CI sets
-//! `KERNABLE_CLOUD_TOKEN` to a team's token instead.
+//! `KERNABLE_CLOUD_TOKEN` to an organization's token instead.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -23,53 +23,53 @@ kernable Cloud, through its account API (--api <url>, KERNABLE_CLOUD_API, or the
                                           code, sign in and approve. Keeps the session in the OS
                                           keychain, else in ~/.config/kernable/cloud.json (0600)
   kernable cloud logout                   Ends the session and forgets it
-  kernable cloud whoami                   The account, its teams and roles; a CI token's team
-  kernable cloud teams [create <slug> [<name>] | accept-terms <team> --company <name> --business
-                       | verify-payment <team>
-                       | billing <team> | delete <team> | restore <team> | two-factor <team> on|off]
-                                          Lists your teams, or opens one; accepts the terms (with
+  kernable cloud whoami                   The account, its organizations and roles; a CI token's organization
+  kernable cloud organizations [create <slug> [<name>] | accept-terms <organization> --company <name> --business
+                       | verify-payment <organization>
+                       | billing <organization> | delete <organization> | restore <organization> | two-factor <organization> on|off]
+                                          Lists your organizations, or opens one; accepts the terms (with
                                           the DPA) and the Preview Access notice for a business
-                                          (--business confirms it), sets up the team's billing
+                                          (--business confirms it), sets up the organization's billing
                                           (a payment page to open, where the installation bills),
                                           opens its billing portal (invoices, payment method,
-                                          cancelling), deletes a team (kept 30 days, restorable),
+                                          cancelling), deletes an organization (kept 30 days, restorable),
                                           requires a second factor of every member (owners')
-  kernable cloud members [--team <team>] [invite <email> --role <role> | role <identity> <role>
+  kernable cloud members [--organization <organization>] [invite <email> --role <role> | role <identity> <role>
                        | remove <identity>]
                                           Roles: owner, admin, developer, viewer
-  kernable cloud tokens [--team <team>] [create <label> --role <role> [--project <project>]
+  kernable cloud tokens [--organization <organization>] [create <label> --role <role> [--project <project>]
                        [--expires <days>] | revoke <id>]
                                           Tokens for CI (KERNABLE_CLOUD_TOKEN), never an owner's;
                                           shown once
-  kernable cloud audit [--team <team>] [--before <position>] [--limit <n>]
-                                          The team's audit log, newest first: who changed what
+  kernable cloud audit [--organization <organization>] [--before <position>] [--limit <n>]
+                                          The organization's audit log, newest first: who changed what
                                           (admins and owners)
-  kernable cloud usage [--team <team>] [--month <yyyy-mm>]
-                                          The team's copies this month: GB-months stored, GB sent
+  kernable cloud usage [--organization <organization>] [--month <yyyy-mm>]
+                                          The organization's copies this month: GB-months stored, GB sent
                                           to readers, against what the monthly fee includes
-  kernable cloud projects [--team <team>] [create <name> | show <name> | usage <name> [--month <yyyy-mm>]]
-                                          A project is your team's record its kernels link to
+  kernable cloud projects [--organization <organization>] [create <name> | show <name> | usage <name> [--month <yyyy-mm>]]
+                                          A project is your organization's record its kernels link to
                                           (kernable Cloud runs no code of yours); past the checks
-                                          before a team's first project
-  kernable cloud projects [--team <team>] links <name>
+                                          before an organization's first project
+  kernable cloud projects [--organization <organization>] links <name>
                                           Its partitions linked to your kernels, each key the relay
                                           takes with its role and state, and the relay they push to
-  kernable cloud projects [--team <team>] root <name> [set <root.pub|ID> [--now] | finish]
+  kernable cloud projects [--organization <organization>] root <name> [set <root.pub|ID> [--now] | finish]
                                           The project's root key: grants signed by it count for its
                                           kernels and copies. set replaces it and keeps the old one
                                           valid until finish (7 days at most); --now ends the old
                                           one at once, for a key that leaked (admins)
-  kernable cloud projects [--team <team>] link <name> <partition> --pusher <pusher.pub|ID>
+  kernable cloud projects [--organization <organization>] link <name> <partition> --pusher <pusher.pub|ID>
                                           Lets the kernel with that pusher key push the partition's
                                           copy to the relay (developers and up); prints the relay.
                                           A linked partition takes another pusher only once its
                                           current one is stopped or revoked
-  kernable cloud projects [--team <team>] key <name> <partition> <key.pub|ID> (read | push | stop | revoke | activate)
+  kernable cloud projects [--organization <organization>] key <name> <partition> <key.pub|ID> (read | push | stop | revoke | activate)
                                           read, push: adds the key in that role (a reader, a
                                           writer's pusher), active; stop: refused until activated
                                           again; revoke: refused for good. The relay applies it
                                           within seconds (developers and up)
-  kernable cloud projects [--team <team>] grant <name> <root.key> <instance.pub|ID> <permission>...
+  kernable cloud projects [--organization <organization>] grant <name> <root.key> <instance.pub|ID> <permission>...
                                           Signs a grant with the project's root key here (it never
                                           leaves this machine) and hands it to kernable Cloud,
                                           which carries it to the instance's joined node; the node
@@ -77,37 +77,37 @@ kernable Cloud, through its account API (--api <url>, KERNABLE_CLOUD_API, or the
                                           as for kernable grant; copy=<copy> lets the writer's
                                           pusher hand the instance the copy key, sealed to it
                                           (admins)
-  kernable cloud projects [--team <team>] approve <name> <partition> <root.key> <instance.pub|ID>
+  kernable cloud projects [--organization <organization>] approve <name> <partition> <root.key> <instance.pub|ID>
                                           Signs here, with the project's root key, that this
                                           instance writes the partition: its first writer or a new
                                           one (kernable start --become-writer). Its readers take it
                                           from their nodes (admins)
-  kernable cloud projects [--team <team>] approve-writer <name> <partition> <root.key> <instance.pub|ID> [--revoke-old]
+  kernable cloud projects [--organization <organization>] approve-writer <name> <partition> <root.key> <instance.pub|ID> [--revoke-old]
                                           A new writer in one step: signs its approval here, stops
                                           the current pusher's key (revokes it with --revoke-old,
                                           for a machine that is lost or compromised) and names
                                           the new one the partition's pusher. Start it with
                                           --become-writer on: it takes the copy over (admins)
-  kernable cloud projects [--team <team>] compromised <name> <instance.pub|ID>
+  kernable cloud projects [--organization <organization>] compromised <name> <instance.pub|ID>
                                           An instance that may be compromised: its key revoked at
                                           the relay for every partition at once; then prints what
                                           only you can do: revoke it on the writer (kernable
                                           revoke), rotate the copy key (kernable relay rotate) and,
                                           for a writer, approve a new one (admins)
-  kernable cloud projects [--team <team>] signed <name>
+  kernable cloud projects [--organization <organization>] signed <name>
                                           The grants and approvals kernable Cloud carries for the
                                           project's nodes
-  kernable cloud projects [--team <team>] unlink <name> <partition>
+  kernable cloud projects [--organization <organization>] unlink <name> <partition>
                                           Nothing pushes to or reads the copy from then on; it is
                                           kept 30 days, linking again brings it back (admins)
-  kernable cloud projects [--team <team>] node-token <name> <instance>
+  kernable cloud projects [--organization <organization>] node-token <name> <instance>
                                           A one-time join token (24 h) for a managed node, and the
                                           command that joins it with the project's root (admins)
-  kernable cloud projects [--team <team>] alerts <name> [set <email>...]
-                                          Where the project's alerts go: always the team's owners
+  kernable cloud projects [--organization <organization>] alerts <name> [set <email>...]
+                                          Where the project's alerts go: always the organization's owners
                                           and admins, and these addresses (at most 10; set with
                                           none leaves only the owners and admins; admins)
-  --team defaults to your personal team; --json prints the API's answer as it is.";
+  --organization defaults to your personal organization; --json prints the API's answer as it is.";
 
 const DEFAULT_API: &str = "https://api.kernable.cloud";
 const KEYCHAIN_SERVICE: &str = "kernable-cloud";
@@ -530,21 +530,21 @@ fn switch(args: &mut Vec<String>, name: &str) -> bool {
     }
 }
 
-/// The team: `--team`, else the personal team of the person signed in.
-fn team(s: &mut Session, given: Option<String>) -> Result<String, String> {
+/// The organization: `--organization`, else the personal organization of the person signed in.
+fn organization(s: &mut Session, given: Option<String>) -> Result<String, String> {
     if let Some(t) = given {
         return Ok(t);
     }
     let me = s.call("GET", "/v1/me", None)?;
-    if let Some(t) = me["team"].as_str() {
+    if let Some(t) = me["organization"].as_str() {
         return Ok(t.to_owned());
     }
-    me["teams"]
+    me["organizations"]
         .as_array()
-        .and_then(|teams| teams.iter().find(|t| t["personal"] == true))
+        .and_then(|organizations| organizations.iter().find(|t| t["personal"] == true))
         .and_then(|t| t["slug"].as_str())
         .map(str::to_owned)
-        .ok_or_else(|| "no personal team: give --team <team>".into())
+        .ok_or_else(|| "no personal organization: give --organization <organization>".into())
 }
 
 /// Runs `kernable cloud <args>`; false: wrong arguments (exit 2).
@@ -552,7 +552,7 @@ pub fn run(args: &[String]) -> Result<bool, String> {
     let mut args = args.to_vec();
     let api = flag(&mut args, "--api")?;
     let json = switch(&mut args, "--json");
-    let team_flag = flag(&mut args, "--team")?;
+    let organization_flag = flag(&mut args, "--organization")?;
     let company = flag(&mut args, "--company")?;
     let business = switch(&mut args, "--business");
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -578,8 +578,11 @@ pub fn run(args: &[String]) -> Result<bool, String> {
             let me = s.call("GET", "/v1/me", None)?;
             let api = s.api.clone();
             s.show(&me, |me| {
-                if let Some(team) = me["team"].as_str() {
-                    println!("a CI token of team {team} at {api}: {}", me["token"]);
+                if let Some(organization) = me["organization"].as_str() {
+                    println!(
+                        "a CI token of organization {organization} at {api}: {}",
+                        me["token"]
+                    );
                     return;
                 }
                 println!(
@@ -601,98 +604,143 @@ pub fn run(args: &[String]) -> Result<bool, String> {
                         "Preview Access: no SLA, no on-call; support in business hours, best effort"
                     );
                 }
-                for t in me["teams"].as_array().into_iter().flatten() {
-                    print_team(t);
+                for t in me["organizations"].as_array().into_iter().flatten() {
+                    print_organization(t);
                 }
             });
             Ok(true)
         }
-        ["teams"] => {
+        ["organizations"] => {
             let mut s = Session::open(api.as_deref(), json)?;
-            let teams = s.call("GET", "/v1/teams", None)?;
-            s.show(&teams, |t| {
-                t.as_array().into_iter().flatten().for_each(print_team)
+            let organizations = s.call("GET", "/v1/organizations", None)?;
+            s.show(&organizations, |t| {
+                t.as_array()
+                    .into_iter()
+                    .flatten()
+                    .for_each(print_organization)
             });
             Ok(true)
         }
-        ["teams", "create", slug, name @ ..] if name.len() <= 1 => {
+        ["organizations", "create", slug, name @ ..] if name.len() <= 1 => {
             let mut s = Session::open(api.as_deref(), json)?;
             let body = json!({ "slug": slug, "name": name.first().copied().unwrap_or(slug) });
-            let t = s.call("POST", "/v1/teams", Some(body))?;
-            s.show(&t, print_team);
+            let t = s.call("POST", "/v1/organizations", Some(body))?;
+            s.show(&t, print_organization);
             Ok(true)
         }
-        ["teams", "accept-terms", team] => {
+        ["organizations", "accept-terms", organization] => {
             // kernable Cloud is for businesses only: the owner names the business and confirms.
             let (Some(company), true) = (company.as_deref(), business) else {
                 return Err(format!(
-                    "the terms are accepted for a business: kernable cloud teams accept-terms {team} \
+                    "the terms are accepted for a business: kernable cloud organizations accept-terms {organization} \
                      --company \"<your company>\" --business (read them first: \
                      https://kernable.cloud/terms/, /dpa/ and /privacy/)"
                 ));
             };
             let mut s = Session::open(api.as_deref(), json)?;
             let body = json!({ "company": company, "business": true });
-            let v = s.call("POST", &format!("/v1/teams/{team}/agreements"), Some(body))?;
+            let v = s.call(
+                "POST",
+                &format!("/v1/organizations/{organization}/agreements"),
+                Some(body),
+            )?;
             s.show(&v, |_| {
                 println!(
-                    "{team}: the terms, the data processing agreement and the Preview Access notice are accepted for {company}"
+                    "{organization}: the terms, the data processing agreement and the Preview Access notice are accepted for {company}"
                 )
             });
             Ok(true)
         }
         [
-            "teams",
+            "organizations",
             verb @ ("verify-payment" | "delete" | "restore"),
-            team,
+            organization,
         ] => {
             let mut s = Session::open(api.as_deref(), json)?;
             let (method, path) = match *verb {
-                "verify-payment" => ("POST", format!("/v1/teams/{team}/payment-method")),
-                "delete" => ("DELETE", format!("/v1/teams/{team}")),
-                _ => ("POST", format!("/v1/teams/{team}/restore")),
+                "verify-payment" => (
+                    "POST",
+                    format!("/v1/organizations/{organization}/payment-method"),
+                ),
+                "delete" => ("DELETE", format!("/v1/organizations/{organization}")),
+                _ => ("POST", format!("/v1/organizations/{organization}/restore")),
             };
             let v = s.call(method, &path, None)?;
             s.show(&v, |v| match *verb {
                 "verify-payment" => match v["url"].as_str() {
                     Some(url) => {
-                        eprintln!("{team}: set up billing on this page; `kernable cloud whoami` shows when it is done");
+                        eprintln!("{organization}: set up billing on this page; `kernable cloud whoami` shows when it is done");
                         println!("{url}");
                     }
-                    None => println!("{team}: a payment method is marked verified"),
+                    None => println!("{organization}: a payment method is marked verified"),
                 },
                 "delete" => println!(
-                    "{team}: suspended, its projects stopped; deleted after the notice (restore until then: kernable cloud teams restore {team}){}",
+                    "{organization}: suspended, its projects stopped; deleted after the notice (restore until then: kernable cloud organizations restore {organization}){}",
                     v["deleted_at"].as_i64().map(|_| "").unwrap_or_default()
                 ),
-                _ => println!("{team}: restored, its projects running again"),
+                _ => println!("{organization}: restored, its projects running again"),
             });
             Ok(true)
         }
-        ["teams", "billing", team] => {
+        ["organizations", "billing", organization] => {
             let mut s = Session::open(api.as_deref(), json)?;
-            let v = s.call("POST", &format!("/v1/teams/{team}/billing/portal"), None)?;
+            let v = s.call(
+                "POST",
+                &format!("/v1/organizations/{organization}/billing/portal"),
+                None,
+            )?;
             s.show(&v, |v| {
-                eprintln!("{team}: invoices, the payment method and cancelling, on this page:");
+                eprintln!(
+                    "{organization}: invoices, the payment method and cancelling, on this page:"
+                );
                 println!("{}", text(v, "url"));
             });
             Ok(true)
         }
-        ["teams", "two-factor", team, on @ ("on" | "off")] => {
+        [
+            "organizations",
+            "two-factor",
+            organization,
+            on @ ("on" | "off"),
+        ] => {
             let mut s = Session::open(api.as_deref(), json)?;
             let body = json!({ "required": *on == "on" });
-            let v = s.call("PUT", &format!("/v1/teams/{team}/two-factor"), Some(body))?;
+            let v = s.call(
+                "PUT",
+                &format!("/v1/organizations/{organization}/two-factor"),
+                Some(body),
+            )?;
             s.show(&v, |_| match *on {
-                "on" => println!("{team}: every member acts only with a second factor"),
-                _ => println!("{team}: a second factor for owners only"),
+                "on" => println!("{organization}: every member acts only with a second factor"),
+                _ => println!("{organization}: a second factor for owners only"),
             });
             Ok(true)
         }
-        ["members", rest @ ..] => members(Session::open(api.as_deref(), json)?, team_flag, rest),
-        ["tokens", rest @ ..] => tokens(Session::open(api.as_deref(), json)?, team_flag, rest),
-        ["projects", rest @ ..] => projects(Session::open(api.as_deref(), json)?, team_flag, rest),
-        ["audit", rest @ ..] => audit(Session::open(api.as_deref(), json)?, team_flag, rest),
-        ["usage", rest @ ..] => usage(Session::open(api.as_deref(), json)?, team_flag, rest),
+        ["members", rest @ ..] => members(
+            Session::open(api.as_deref(), json)?,
+            organization_flag,
+            rest,
+        ),
+        ["tokens", rest @ ..] => tokens(
+            Session::open(api.as_deref(), json)?,
+            organization_flag,
+            rest,
+        ),
+        ["projects", rest @ ..] => projects(
+            Session::open(api.as_deref(), json)?,
+            organization_flag,
+            rest,
+        ),
+        ["audit", rest @ ..] => audit(
+            Session::open(api.as_deref(), json)?,
+            organization_flag,
+            rest,
+        ),
+        ["usage", rest @ ..] => usage(
+            Session::open(api.as_deref(), json)?,
+            organization_flag,
+            rest,
+        ),
         ["help" | "--help"] | [] => {
             println!("{USAGE}");
             Ok(true)
@@ -701,7 +749,7 @@ pub fn run(args: &[String]) -> Result<bool, String> {
     }
 }
 
-fn print_team(t: &Value) {
+fn print_organization(t: &Value) {
     let missing: Vec<&str> = t["missing"]
         .as_array()
         .into_iter()
@@ -794,14 +842,18 @@ fn login(mut s: Session, no_browser: bool) -> Result<bool, String> {
     Ok(true)
 }
 
-fn members(mut s: Session, team_flag: Option<String>, rest: &[&str]) -> Result<bool, String> {
+fn members(
+    mut s: Session,
+    organization_flag: Option<String>,
+    rest: &[&str],
+) -> Result<bool, String> {
     let mut rest: Vec<String> = rest.iter().map(|w| (*w).to_owned()).collect();
     let role = flag(&mut rest, "--role")?;
-    let t = team(&mut s, team_flag)?;
+    let t = organization(&mut s, organization_flag)?;
     let words: Vec<&str> = rest.iter().map(String::as_str).collect();
     match (words.as_slice(), role) {
         ([], None) => {
-            let list = s.call("GET", &format!("/v1/teams/{t}/members"), None)?;
+            let list = s.call("GET", &format!("/v1/organizations/{t}/members"), None)?;
             s.show(&list, |l| {
                 for m in l.as_array().into_iter().flatten() {
                     println!(
@@ -816,7 +868,7 @@ fn members(mut s: Session, team_flag: Option<String>, rest: &[&str]) -> Result<b
         (["invite", email], Some(role)) => {
             let v = s.call(
                 "POST",
-                &format!("/v1/teams/{t}/invitations"),
+                &format!("/v1/organizations/{t}/invitations"),
                 Some(json!({ "email": email, "role": role })),
             )?;
             s.show(&v, |_| {
@@ -826,13 +878,17 @@ fn members(mut s: Session, team_flag: Option<String>, rest: &[&str]) -> Result<b
         (["role", identity, role], None) => {
             let v = s.call(
                 "PUT",
-                &format!("/v1/teams/{t}/members/{identity}"),
+                &format!("/v1/organizations/{t}/members/{identity}"),
                 Some(json!({ "role": role })),
             )?;
             s.show(&v, |_| println!("{identity} is a {role} of {t}"));
         }
         (["remove", identity], None) => {
-            let v = s.call("DELETE", &format!("/v1/teams/{t}/members/{identity}"), None)?;
+            let v = s.call(
+                "DELETE",
+                &format!("/v1/organizations/{t}/members/{identity}"),
+                None,
+            )?;
             s.show(&v, |_| println!("{identity} holds no role in {t} any more"));
         }
         _ => return Ok(false),
@@ -840,19 +896,19 @@ fn members(mut s: Session, team_flag: Option<String>, rest: &[&str]) -> Result<b
     Ok(true)
 }
 
-/// The team's audit log: one line per entry, newest first; how to page further on stderr.
-/// `kernable cloud usage`: the team's copies this month (or `--month`), against what the
+/// The organization's audit log: one line per entry, newest first; how to page further on stderr.
+/// `kernable cloud usage`: the organization's copies this month (or `--month`), against what the
 /// monthly fee includes.
-fn usage(mut s: Session, team_flag: Option<String>, rest: &[&str]) -> Result<bool, String> {
+fn usage(mut s: Session, organization_flag: Option<String>, rest: &[&str]) -> Result<bool, String> {
     let mut rest: Vec<String> = rest.iter().map(|w| (*w).to_owned()).collect();
     let month = flag(&mut rest, "--month")?;
     if !rest.is_empty() {
         return Ok(false);
     }
-    let t = team(&mut s, team_flag)?;
+    let t = organization(&mut s, organization_flag)?;
     let path = match &month {
-        Some(m) => format!("/v1/teams/{t}/usage?month={m}"),
-        None => format!("/v1/teams/{t}/usage"),
+        Some(m) => format!("/v1/organizations/{t}/usage?month={m}"),
+        None => format!("/v1/organizations/{t}/usage"),
     };
     let v = s.call("GET", &path, None)?;
     s.show(&v, print_usage);
@@ -889,7 +945,7 @@ fn print_usage(v: &Value) {
     );
 }
 
-fn audit(mut s: Session, team_flag: Option<String>, rest: &[&str]) -> Result<bool, String> {
+fn audit(mut s: Session, organization_flag: Option<String>, rest: &[&str]) -> Result<bool, String> {
     let mut rest: Vec<String> = rest.iter().map(|w| (*w).to_owned()).collect();
     let before = flag(&mut rest, "--before")?;
     let limit = flag(&mut rest, "--limit")?.unwrap_or_else(|| "50".into());
@@ -904,8 +960,8 @@ fn audit(mut s: Session, team_flag: Option<String>, rest: &[&str]) -> Result<boo
             return Err(format!("{name}: a number"));
         }
     }
-    let t = team(&mut s, team_flag)?;
-    let mut path = format!("/v1/teams/{t}/audit?limit={limit}");
+    let t = organization(&mut s, organization_flag)?;
+    let mut path = format!("/v1/organizations/{t}/audit?limit={limit}");
     if let Some(b) = &before {
         path.push_str(&format!("&before={b}"));
     }
@@ -930,7 +986,7 @@ fn audit(mut s: Session, team_flag: Option<String>, rest: &[&str]) -> Result<boo
             .filter(|_| entries.len().to_string() == limit)
         {
             eprintln!(
-                "older: kernable cloud audit --team {t} --before {}",
+                "older: kernable cloud audit --organization {t} --before {}",
                 last["position"]
             );
         }
@@ -938,7 +994,11 @@ fn audit(mut s: Session, team_flag: Option<String>, rest: &[&str]) -> Result<boo
     Ok(true)
 }
 
-fn tokens(mut s: Session, team_flag: Option<String>, rest: &[&str]) -> Result<bool, String> {
+fn tokens(
+    mut s: Session,
+    organization_flag: Option<String>,
+    rest: &[&str],
+) -> Result<bool, String> {
     let mut rest: Vec<String> = rest.iter().map(|w| (*w).to_owned()).collect();
     let role = flag(&mut rest, "--role")?;
     let project = flag(&mut rest, "--project")?;
@@ -949,11 +1009,11 @@ fn tokens(mut s: Session, team_flag: Option<String>, rest: &[&str]) -> Result<bo
                 .map_err(|_| format!("--expires {d}: days"))
         })
         .transpose()?;
-    let t = team(&mut s, team_flag)?;
+    let t = organization(&mut s, organization_flag)?;
     let words: Vec<&str> = rest.iter().map(String::as_str).collect();
     match (words.as_slice(), role) {
         ([], None) => {
-            let list = s.call("GET", &format!("/v1/teams/{t}/tokens"), None)?;
+            let list = s.call("GET", &format!("/v1/organizations/{t}/tokens"), None)?;
             s.show(&list, |l| {
                 for k in l.as_array().into_iter().flatten() {
                     println!(
@@ -961,7 +1021,7 @@ fn tokens(mut s: Session, team_flag: Option<String>, rest: &[&str]) -> Result<bo
                         text(k, "identity"),
                         text(k, "label"),
                         text(k, "role"),
-                        k["project"].as_str().unwrap_or("the whole team"),
+                        k["project"].as_str().unwrap_or("the whole organization"),
                         if k["revoked"] == true {
                             "\trevoked"
                         } else {
@@ -974,7 +1034,7 @@ fn tokens(mut s: Session, team_flag: Option<String>, rest: &[&str]) -> Result<bo
         (["create", label], Some(role)) => {
             let v = s.call(
                 "POST",
-                &format!("/v1/teams/{t}/tokens"),
+                &format!("/v1/organizations/{t}/tokens"),
                 Some(json!({ "label": label, "role": role, "project": project, "expires_days": expires })),
             )?;
             s.show(&v, |v| {
@@ -983,7 +1043,11 @@ fn tokens(mut s: Session, team_flag: Option<String>, rest: &[&str]) -> Result<bo
             });
         }
         (["revoke", id], None) => {
-            let v = s.call("DELETE", &format!("/v1/teams/{t}/tokens/{id}"), None)?;
+            let v = s.call(
+                "DELETE",
+                &format!("/v1/organizations/{t}/tokens/{id}"),
+                None,
+            )?;
             s.show(&v, |_| println!("token {id} is revoked"));
         }
         _ => return Ok(false),
@@ -991,12 +1055,12 @@ fn tokens(mut s: Session, team_flag: Option<String>, rest: &[&str]) -> Result<bo
     Ok(true)
 }
 
-/// Where a project's alerts go, besides the team's owners and admins.
+/// Where a project's alerts go, besides the organization's owners and admins.
 fn print_alert_to(name: &str, to: &serde_json::Value) {
     match to.as_array().filter(|a| !a.is_empty()) {
-        None => println!("{name}: alerts go to the team's owners and admins"),
+        None => println!("{name}: alerts go to the organization's owners and admins"),
         Some(to) => println!(
-            "{name}: alerts go to the team's owners and admins, and to {}",
+            "{name}: alerts go to the organization's owners and admins, and to {}",
             to.iter()
                 .filter_map(|a| a.as_str())
                 .collect::<Vec<_>>()
@@ -1005,16 +1069,20 @@ fn print_alert_to(name: &str, to: &serde_json::Value) {
     }
 }
 
-fn projects(mut s: Session, team_flag: Option<String>, rest: &[&str]) -> Result<bool, String> {
+fn projects(
+    mut s: Session,
+    organization_flag: Option<String>,
+    rest: &[&str],
+) -> Result<bool, String> {
     let mut rest: Vec<String> = rest.iter().map(|w| (*w).to_owned()).collect();
     let month = flag(&mut rest, "--month")?;
     let pusher = flag(&mut rest, "--pusher")?;
     let now = switch(&mut rest, "--now");
-    let t = team(&mut s, team_flag)?;
+    let t = organization(&mut s, organization_flag)?;
     let words: Vec<&str> = rest.iter().map(String::as_str).collect();
     match words.as_slice() {
         [] => {
-            let list = s.call("GET", &format!("/v1/teams/{t}/projects"), None)?;
+            let list = s.call("GET", &format!("/v1/organizations/{t}/projects"), None)?;
             s.show(&list, |l| {
                 for p in l.as_array().into_iter().flatten() {
                     println!(
@@ -1033,13 +1101,17 @@ fn projects(mut s: Session, team_flag: Option<String>, rest: &[&str]) -> Result<
         ["create", name] => {
             let v = s.call(
                 "POST",
-                &format!("/v1/teams/{t}/projects"),
+                &format!("/v1/organizations/{t}/projects"),
                 Some(json!({ "name": name })),
             )?;
             s.show(&v, |v| println!("{name}: {}", text(v, "status")));
         }
         ["show", name] => {
-            let v = s.call("GET", &format!("/v1/teams/{t}/projects/{name}"), None)?;
+            let v = s.call(
+                "GET",
+                &format!("/v1/organizations/{t}/projects/{name}"),
+                None,
+            )?;
             s.show(&v, |v| {
                 let p = &v["project"];
                 println!("{name}\t{}", text(p, "status"));
@@ -1047,14 +1119,18 @@ fn projects(mut s: Session, team_flag: Option<String>, rest: &[&str]) -> Result<
         }
         ["usage", name] => {
             let path = match &month {
-                Some(m) => format!("/v1/teams/{t}/projects/{name}/usage?month={m}"),
-                None => format!("/v1/teams/{t}/projects/{name}/usage"),
+                Some(m) => format!("/v1/organizations/{t}/projects/{name}/usage?month={m}"),
+                None => format!("/v1/organizations/{t}/projects/{name}/usage"),
             };
             let v = s.call("GET", &path, None)?;
             s.show(&v, print_usage);
         }
         ["links", name] => {
-            let v = s.call("GET", &format!("/v1/teams/{t}/projects/{name}/links"), None)?;
+            let v = s.call(
+                "GET",
+                &format!("/v1/organizations/{t}/projects/{name}/links"),
+                None,
+            )?;
             s.show(&v, |v| {
                 println!("relay: {}", text(v, "relay"));
                 for l in v["links"].as_array().into_iter().flatten() {
@@ -1076,7 +1152,7 @@ fn projects(mut s: Session, team_flag: Option<String>, rest: &[&str]) -> Result<
         ["link", name, partition] => {
             let pusher = pusher.as_deref().ok_or("--pusher <pusher.pub|ID>")?;
             let body = json!({ "pusher": key_id_of(pusher)? });
-            let path = format!("/v1/teams/{t}/projects/{name}/links/{partition}");
+            let path = format!("/v1/organizations/{t}/projects/{name}/links/{partition}");
             let v = s.call("PUT", &path, Some(body))?;
             s.show(&v, |v| {
                 println!(
@@ -1096,7 +1172,8 @@ fn projects(mut s: Session, team_flag: Option<String>, rest: &[&str]) -> Result<
                 other => return Err(format!("{other}: read, push, stop, revoke or activate")),
             };
             let key = key_id_of(key)?;
-            let path = format!("/v1/teams/{t}/projects/{name}/links/{partition}/keys/{key}");
+            let path =
+                format!("/v1/organizations/{t}/projects/{name}/links/{partition}/keys/{key}");
             let v = s.call("PUT", &path, Some(body))?;
             s.show(&v, |v| {
                 let k = v["link"]["keys"]
@@ -1114,11 +1191,15 @@ fn projects(mut s: Session, team_flag: Option<String>, rest: &[&str]) -> Result<
             });
         }
         ["root", name] => {
-            let v = s.call("GET", &format!("/v1/teams/{t}/projects/{name}"), None)?;
+            let v = s.call(
+                "GET",
+                &format!("/v1/organizations/{t}/projects/{name}"),
+                None,
+            )?;
             s.show(&v, |v| print_root(name, &v["project"]));
         }
         ["root", name, "set", key] => {
-            let path = format!("/v1/teams/{t}/projects/{name}/root");
+            let path = format!("/v1/organizations/{t}/projects/{name}/root");
             let v = s.call(
                 "PUT",
                 &path,
@@ -1127,21 +1208,25 @@ fn projects(mut s: Session, team_flag: Option<String>, rest: &[&str]) -> Result<
             s.show(&v, |v| print_root(name, &v["project"]));
         }
         ["root", name, "finish"] => {
-            let path = format!("/v1/teams/{t}/projects/{name}/root/finish");
+            let path = format!("/v1/organizations/{t}/projects/{name}/root/finish");
             let v = s.call("POST", &path, None)?;
             s.show(&v, |v| print_root(name, &v["project"]));
         }
         ["alerts", name] => {
-            let v = s.call("GET", &format!("/v1/teams/{t}/projects/{name}"), None)?;
+            let v = s.call(
+                "GET",
+                &format!("/v1/organizations/{t}/projects/{name}"),
+                None,
+            )?;
             s.show(&v, |v| print_alert_to(name, &v["project"]["alert_to"]));
         }
         ["alerts", name, "set", to @ ..] => {
-            let path = format!("/v1/teams/{t}/projects/{name}/alerts");
+            let path = format!("/v1/organizations/{t}/projects/{name}/alerts");
             let v = s.call("PUT", &path, Some(json!({ "to": to })))?;
             s.show(&v, |v| print_alert_to(name, &v["alert_to"]));
         }
         ["unlink", name, partition] => {
-            let path = format!("/v1/teams/{t}/projects/{name}/links/{partition}");
+            let path = format!("/v1/organizations/{t}/projects/{name}/links/{partition}");
             let v = s.call("DELETE", &path, None)?;
             s.show(&v, |v| {
                 println!(
@@ -1151,7 +1236,11 @@ fn projects(mut s: Session, team_flag: Option<String>, rest: &[&str]) -> Result<
             });
         }
         ["node-token", name, instance] => {
-            let project = s.call("GET", &format!("/v1/teams/{t}/projects/{name}"), None)?;
+            let project = s.call(
+                "GET",
+                &format!("/v1/organizations/{t}/projects/{name}"),
+                None,
+            )?;
             let root = project["project"]["root"]["key_id"]
                 .as_str()
                 .map(str::to_owned)
@@ -1160,7 +1249,7 @@ fn projects(mut s: Session, team_flag: Option<String>, rest: &[&str]) -> Result<
                         "{name}: no root key yet; set it first: kernable cloud projects root {name} set root.pub"
                     )
                 })?;
-            let path = format!("/v1/teams/{t}/projects/{name}/nodes/tokens");
+            let path = format!("/v1/organizations/{t}/projects/{name}/nodes/tokens");
             let v = s.call("POST", &path, Some(json!({ "instance": instance })))?;
             s.show(&v, |v| {
                 println!(
@@ -1186,7 +1275,7 @@ fn projects(mut s: Session, team_flag: Option<String>, rest: &[&str]) -> Result<
             let grant =
                 kernable_core::signing::grant(&root, &key, permissions, "", crate::now_ms());
             let body = json!({ "grant": hex::encode(prost::Message::encode_to_vec(&grant)) });
-            let path = format!("/v1/teams/{t}/projects/{name}/grants/{key}");
+            let path = format!("/v1/organizations/{t}/projects/{name}/grants/{key}");
             let v = s.call("PUT", &path, Some(body))?;
             s.show(&v, |_| {
                 let what: Vec<String> = grant
@@ -1205,7 +1294,11 @@ fn projects(mut s: Session, team_flag: Option<String>, rest: &[&str]) -> Result<
             let root = kernable_core::signing::read_signing_key(root_key)
                 .map_err(|e| format!("{root_key}: {e}"))?;
             let key = key_id_of(key)?;
-            let links = s.call("GET", &format!("/v1/teams/{t}/projects/{name}/links"), None)?;
+            let links = s.call(
+                "GET",
+                &format!("/v1/organizations/{t}/projects/{name}/links"),
+                None,
+            )?;
             let copy = links["links"]
                 .as_array()
                 .into_iter()
@@ -1227,7 +1320,7 @@ fn projects(mut s: Session, team_flag: Option<String>, rest: &[&str]) -> Result<
                 )),
             };
             let body = json!({ "approval": hex::encode(prost::Message::encode_to_vec(&approval)) });
-            let path = format!("/v1/teams/{t}/projects/{name}/links/{partition}/approval");
+            let path = format!("/v1/organizations/{t}/projects/{name}/links/{partition}/approval");
             let v = s.call("PUT", &path, Some(body))?;
             s.show(&v, |_| {
                 println!("{copy}: {key} writes it, approved here by the root; its readers take it within seconds")
@@ -1242,7 +1335,11 @@ fn projects(mut s: Session, team_flag: Option<String>, rest: &[&str]) -> Result<
             let root = kernable_core::signing::read_signing_key(root_key)
                 .map_err(|e| format!("{root_key}: {e}"))?;
             let key = key_id_of(key)?;
-            let links = s.call("GET", &format!("/v1/teams/{t}/projects/{name}/links"), None)?;
+            let links = s.call(
+                "GET",
+                &format!("/v1/organizations/{t}/projects/{name}/links"),
+                None,
+            )?;
             let link = links["links"]
                 .as_array()
                 .into_iter()
@@ -1266,7 +1363,7 @@ fn projects(mut s: Session, team_flag: Option<String>, rest: &[&str]) -> Result<
                     &kernable_core::signing::writer_approval_message(&copy, &key, issued_at),
                 )),
             };
-            let at = format!("/v1/teams/{t}/projects/{name}/links/{partition}");
+            let at = format!("/v1/organizations/{t}/projects/{name}/links/{partition}");
             s.call(
                 "PUT",
                 &format!("{at}/approval"),
@@ -1294,7 +1391,11 @@ fn projects(mut s: Session, team_flag: Option<String>, rest: &[&str]) -> Result<
         }
         ["compromised", name, key] => {
             let key = key_id_of(key)?;
-            let links = s.call("GET", &format!("/v1/teams/{t}/projects/{name}/links"), None)?;
+            let links = s.call(
+                "GET",
+                &format!("/v1/organizations/{t}/projects/{name}/links"),
+                None,
+            )?;
             let mut writer_of = Vec::new();
             let mut revoked = Vec::new();
             for l in links["links"].as_array().into_iter().flatten() {
@@ -1310,8 +1411,9 @@ fn projects(mut s: Session, team_flag: Option<String>, rest: &[&str]) -> Result<
                     if k["role"] == "push" {
                         writer_of.push(partition.clone());
                     }
-                    let path =
-                        format!("/v1/teams/{t}/projects/{name}/links/{partition}/keys/{key}");
+                    let path = format!(
+                        "/v1/organizations/{t}/projects/{name}/links/{partition}/keys/{key}"
+                    );
                     s.call("PUT", &path, Some(json!({ "state": "revoked" })))?;
                     revoked.push(copy.clone());
                 }
@@ -1347,7 +1449,7 @@ fn projects(mut s: Session, team_flag: Option<String>, rest: &[&str]) -> Result<
         ["signed", name] => {
             let v = s.call(
                 "GET",
-                &format!("/v1/teams/{t}/projects/{name}/signed"),
+                &format!("/v1/organizations/{t}/projects/{name}/signed"),
                 None,
             )?;
             s.show(&v, |v| {

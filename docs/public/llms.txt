@@ -38,7 +38,7 @@ For building on kernable with an agent, start with the guide: [kernable.AGENTS.m
 
 ## kernable Cloud
 
-- [kernable Cloud](https://kernable.com/docs/cloud/): a sealed EU copy of your kernels, with backups and monitoring; how it works, Preview Access (what is open and what is not: https://kernable.com/open/); [Getting started](https://kernable.com/docs/cloud/getting-started), [Link your kernels](https://kernable.com/docs/cloud/link-kernels), [Hosted kernels](https://kernable.com/docs/cloud/hosted-kernels), [Security, teams and tokens](https://kernable.com/docs/cloud/security), [Operate](https://kernable.com/docs/cloud/operate): monitoring, backups, usage and prices, troubleshooting, leaving
+- [kernable Cloud](https://kernable.com/docs/cloud/): a sealed EU copy of your kernels, with backups and monitoring; how it works, Preview Access (what is open and what is not: https://kernable.com/open/); [Getting started](https://kernable.com/docs/cloud/getting-started), [Link your kernels](https://kernable.com/docs/cloud/link-kernels), [Hosted kernels](https://kernable.com/docs/cloud/hosted-kernels), [Security, organizations and tokens](https://kernable.com/docs/cloud/security), [Operate](https://kernable.com/docs/cloud/operate): monitoring, backups, usage and prices, troubleshooting, leaving
 
 ## Reference
 

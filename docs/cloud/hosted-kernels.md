@@ -14,9 +14,9 @@ it is unavailable.
 
 ## Before you start
 
-- **Your team may run hosted kernels.** In Preview Access, kernable enables them per team (up to
+- **Your organization may run hosted kernels.** In Preview Access, kernable enables them per organization (up to
   five): write to [hello@kernable.com](mailto:hello@kernable.com). The project's page says how many
-  your team runs.
+  your organization runs.
 - **The project has its root key** ([Link your kernels](/cloud/link-kernels#_2-the-project-s-root-key)).
 - **A client CA.** Only services with a certificate your CA signed may connect. If you have none,
   `kernable certs new` makes one, with a certificate for each service:
@@ -33,7 +33,7 @@ it is unavailable.
 
 On the project's page in the console, under **Hosted kernel**: paste your CA certificate
 (`certs/ca.tls.crt`) and turn it on (admins and owners). Within a minute it runs at
-`https://<team>-<project>.kernels.kernable.cloud`, and the page shows it running and ready.
+`https://<organization>-<project>.kernels.kernable.cloud`, and the page shows it running and ready.
 
 ## Connect your services
 
@@ -59,14 +59,14 @@ at once there too ([Replacing it](/cloud/link-kernels#replacing-it)).
 ## Limits
 
 Each hosted kernel has 1 vCPU and 1 GB of memory. What it stores counts towards the storage your
-team's monthly fee includes, and what it sends to your services towards the GB sent, both shown
+organization's monthly fee includes, and what it sends to your services towards the GB sent, both shown
 as the project's partition `hosted` in its usage ([Usage and prices](/cloud/operate#usage-and-prices)).
 
 ## Turn it off
 
 **Turn off** on the project's page stops it at once: your services can no longer reach it. Its data
-is kept 30 days for a final export (write to support), then deleted. When your team's deletion is
-asked, its hosted kernels stop at once with everything kept; restoring the team starts them again.
+is kept 30 days for a final export (write to support), then deleted. When your organization's deletion is
+asked, its hosted kernels stop at once with everything kept; restoring the organization starts them again.
 
 ## Not there yet
 

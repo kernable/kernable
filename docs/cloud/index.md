@@ -98,7 +98,7 @@ Your **root key**, which decides who may do what, stays offline with you.
 | that a record arrived, its position and size | your records, events and their contents |
 | hashes, to check that nothing was changed | personal data, files and secrets |
 | how much you store and send, for the invoice | the copy key or your root key |
-| your accounts, teams and projects | your code and your services |
+| your accounts, organizations and projects | your code and your services |
 
 #### 3. Every other instance stays in sync, worldwide
 
@@ -119,8 +119,8 @@ and the copy catches up afterwards.
 - **The pusher**, `kernable push`, runs beside the writer (a [node](/reference/node)
   runs it for you with a `[push]` section). It follows the writer and sends every record out of
   your network to your copy at kernable Cloud, over a connection it opens itself.
-- **The copy**, at a relay of kernable Cloud, one per writer, named `<team>.<project>.<partition>`
-  (your team's slug: another team's project of the same name has copies of its own).
+- **The copy**, at a relay of kernable Cloud, one per writer, named `<organization>.<project>.<partition>`
+  (your organization's slug: another organization's project of the same name has copies of its own).
 - **Readers**, read-only kernels anywhere, follow the copy, or the writer directly where they
   reach it. Writes sent to a reader travel back through the copy to the writer, and the reader
   answers once its own copy holds them.
@@ -160,7 +160,7 @@ themselves not ready, until the plan or the cap changes; the writer is not affec
 #### What stays yours
 
 Your root key stays offline, with you. Your code, your services and your kernels' own stores are
-in your infrastructure. kernable Cloud holds your accounts, teams and projects, the sealed copies
+in your infrastructure. kernable Cloud holds your accounts, organizations and projects, the sealed copies
 and their backups, and the usage it bills.
 
 More on the open side: [relays](/run/relays),
@@ -172,17 +172,17 @@ More on the open side: [relays](/run/relays),
 kernable Cloud is being built. While it is in Preview Access:
 
 - **No SLA, no on-call.** Support in business hours, best effort; no uptime is guaranteed.
-- **€149 per team and month** (excluding VAT), billed monthly. What the fee includes and what
+- **€149 per organization and month** (excluding VAT), billed monthly. What the fee includes and what
   costs extra: [usage and prices](/cloud/operate#usage-and-prices).
-- **Cancel monthly.** Your team can end Preview Access at the end of any month
+- **Cancel monthly.** Your organization can end Preview Access at the end of any month
   ([leaving](/cloud/operate#leaving)).
-- **Alerts by mail, no on-call.** kernable mails your team when a writer is away, a reader falls
+- **Alerts by mail, no on-call.** kernable mails your organization when a writer is away, a reader falls
   behind, a copy fills up or a managed node is silent; kernable's side is watched by kernable,
   in business hours (see [monitoring and support](/cloud/operate#monitoring-and-alerts)).
 - **Servers in the EU.** Every copy and every backup is kept there.
 - **Things may change** before general availability; changes that need you to act are announced
   by mail.
 
-Your team accepts this notice before its first project, with the
-[terms](https://kernable.cloud/terms/) (`kernable cloud teams accept-terms <team> --company
-"<your company>" --business`, or **Terms** on the team's page in the console).
+Your organization accepts this notice before its first project, with the
+[terms](https://kernable.cloud/terms/) (`kernable cloud organizations accept-terms <organization> --company
+"<your company>" --business`, or **Terms** on the organization's page in the console).

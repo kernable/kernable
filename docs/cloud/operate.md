@@ -32,7 +32,7 @@ work, see [troubleshooting](/cloud/operate#troubleshooting).
 
 ### Alerts
 
-kernable Cloud mails your team when something on your side needs a look, once it starts and again
+kernable Cloud mails your organization when something on your side needs a look, once it starts and again
 once it is over:
 
 | Alert | When | |
@@ -46,7 +46,7 @@ once it is over:
 | A managed node is silent | no report for 2 minutes | critical |
 | A managed node reports a problem | as it reports it | warning |
 
-The mails go to the team's owners and admins, and to the addresses set for the project (at most
+The mails go to the organization's owners and admins, and to the addresses set for the project (at most
 10): on the project's page in the console under **Alerts**, or
 
 ```sh
@@ -64,8 +64,8 @@ the next morning.
 
 ### Support
 
-Write to the address in your invitation's mail, with your team's slug and, for a copy, its name
-(`<team>.<project>.<partition>`). In Preview Access: business hours, best effort, no SLA.
+Write to the address in your invitation's mail, with your organization's slug and, for a copy, its name
+(`<organization>.<project>.<partition>`). In Preview Access: business hours, best effort, no SLA.
 
 ## Backups and restores
 
@@ -107,25 +107,25 @@ again from the writer's first record. Your readers start anew from it, as from a
 
 ### Prices in Preview Access
 
-A monthly fee per team, and usage on top only beyond what the fee includes (excluding VAT):
+A monthly fee per organization, and usage on top only beyond what the fee includes (excluding VAT):
 
 | | |
 |---|---|
-| **Monthly fee per team** | **€149** |
-| Included every month | 20 GB stored across the team's copies, their backups included; 200 GB sent to your readers |
+| **Monthly fee per organization** | **€149** |
+| Included every month | 20 GB stored across the organization's copies, their backups included; 200 GB sent to your readers |
 | Also included | any number of partitions, readers, members, CI tokens and managed nodes; support in business hours |
 | Stored beyond 20 GB | €0.50 per GB-month |
 | Sent beyond 200 GB | €0.05 per GB |
 
-The fee is billed monthly in advance, usage beyond it in arrears. Your team can cancel at the end of any month
+The fee is billed monthly in advance, usage beyond it in arrears. Your organization can cancel at the end of any month
 ([leaving](/cloud/operate#leaving)).
 
-If a payment fails, Stripe tries again over the following days, and the team's page says so.
-If the invoices stay unpaid, the team can open no new project and link no new partition until
+If a payment fails, Stripe tries again over the following days, and the organization's page says so.
+If the invoices stay unpaid, the organization can open no new project and link no new partition until
 they are paid in the billing portal. Once a subscription has ended, billing is set up again from
-the team's page. Running copies go on for 30 days either way; then they are unlinked (nothing
+the organization's page. Running copies go on for 30 days either way; then they are unlinked (nothing
 pushes to or reads them) and kept another 30 days, as any unlinked copy: paying or setting
-billing up again and linking the partitions brings them back. The team's page says when.
+billing up again and linking the partitions brings them back. The organization's page says when.
 
 ### What is counted
 
@@ -135,7 +135,7 @@ For each copy:
 - **what it sent to your readers**, in GB.
 
 Nothing of a record's content is needed for either. A GB is 10⁹ bytes; a GB-month is a GB kept
-for 730 hours. The team's page in the console shows the month so far against what the fee
+for 730 hours. The organization's page in the console shows the month so far against what the fee
 includes, each project's page its partitions, and so does `kernable cloud usage` (or
 `kernable cloud projects usage <name>`). The invoice lists what went beyond what the fee
 includes; usage is reported to billing every hour.
@@ -173,7 +173,7 @@ restart.
   pusher's key ID. A new link takes a few seconds to reach the relay.
 - **Ended.** An unlinked partition refuses its pusher; link it again (within 30 days, its copy
   comes back).
-- **The copy's name.** `copy` in `[push]` is `<team>.<project>.<partition>`, the team by its slug:
+- **The copy's name.** `copy` in `[push]` is `<organization>.<project>.<partition>`, the organization by its slug:
   `kernable cloud projects show <project>` names it.
 - **Network.** The pusher opens one TLS connection out to the relay's port (7400); nothing comes
   in. The relay's certificate is a public one.
@@ -199,10 +199,10 @@ the pusher's log say. More on how readers fail and recover:
 Your data stays where it always was: in your own kernels. kernable Cloud holds a sealed copy and
 its backups, which it cannot read. Leaving takes nothing away from your application.
 
-Your team can cancel at the end of any month, in the billing portal (`kernable cloud teams
-billing <team>`, or **Invoices, payment method, cancelling** on the team's page in the console).
-Deleting the team cancels it too. The month you leave in is the last one billed. Until the
-month ends, the team's page says when billing ends; changed your mind, renew it in the portal.
+Your organization can cancel at the end of any month, in the billing portal (`kernable cloud organizations
+billing <organization>`, or **Invoices, payment method, cancelling** on the organization's page in the console).
+Deleting the organization cancels it too. The month you leave in is the last one billed. Until the
+month ends, the organization's page says when billing ends; changed your mind, renew it in the portal.
 
 ### Stop using a copy
 
@@ -216,14 +216,14 @@ node, and point your readers at the writer directly or at
 change to your code. The copy and its backups are kept 30 days, and linking the partition again
 brings it back; after that, they are deleted.
 
-### Close the team
+### Close the organization
 
 ```sh
-kernable cloud teams delete acme
+kernable cloud organizations delete acme
 ```
 
-The team is suspended at once and kept 30 days, restorable with
-`kernable cloud teams restore acme`. Then its projects' copies and their backups are deleted.
+The organization is suspended at once and kept 30 days, restorable with
+`kernable cloud organizations restore acme`. Then its projects' copies and their backups are deleted.
 Billing records are kept as tax law requires.
 
 ### Your account

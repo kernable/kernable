@@ -2396,7 +2396,7 @@ mod tests {
     #[test]
     fn copy_names_are_plain() {
         assert!(valid_name("shop-eu.1"));
-        // <team>.<project>.<partition>, a long team's too (kernable Cloud's copies).
+        // <organization>.<project>.<partition>, a long organization's too (kernable Cloud's copies).
         assert!(valid_name(&format!("{}.shop.eu.2", "t".repeat(63))));
         assert!(!valid_name(&"a".repeat(128)));
         assert!(!valid_name("../x"));
