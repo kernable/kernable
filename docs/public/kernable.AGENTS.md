@@ -112,6 +112,57 @@ billingDomain.reactor("invoicing").on("shop.CheckedOut", async (d: { orderId: st
 - A rejected follow-up throws: the reactor **parks** the event (after 5 failed attempts for other errors) and moves on; operators see it in `kernable listeners parked` and retry it. Catch the `Rejected` when a rejection is fine (`unique_taken` of an earlier attempt). A read model never parks.
 - Side effects outside kernable (mail, HTTP) happen at least once: make them idempotent.
 
+### Business process (flows that wait and have deadlines)
+
+```ts
+import { value } from "@kernable/sdk";
+
+export const fulfilment = shopDomain.process("fulfilment")
+  .start("OrderConfirmed", { key: "aggregateId", data: { orderId: "aggregateId" } })
+  .wait("paid", "OrderPaid", { key: "aggregateId", timeout: "3d", onTimeout: "cancel" })
+  .command("ship", "order.Ship", { aggregate: "case.orderId", next: "shipped" })
+  .command("cancel", "order.Cancel", { aggregate: "case.orderId", data: { reason: value("unpaid") } })
+  .end("unpaid")
+  .end("shipped");
+// registered by app({ domains: [shopDomain] }); the kernel runs it
+```
+
+- "When X, do Y" is a reactor; a process is for flows that **wait**, have **deadlines**, and whose cases you want to see (the UI draws them).
+- Steps: `start`, `command`, `wait` (with `timeout`/`onTimeout`), `timer` (`after: "1d"` or `at`), `decide` (`when: "case.total > 1000"`, `then`, `otherwise`), `query`, `end`, and `cancelOn(Event, { key, end })`. Steps run in the order written unless one names `next`; every step has a name.
+- References: `aggregateId` and `data.<field>` of the event, `case.<field>` of the case's data, `answer` in a query step; a literal is `value(…)`. Durations: `30s`, `15m`, `12h`, `3d`.
+- A process never changes data itself: it sends commands, and the aggregate decides. A rejection with no path in `rejected: { <code>: "<step>" }` stops the case as an incident (`kernable processes retry|skip|cancel`).
+- It acts as `senderIdentity: "process:<domain>.<name>"`: let your middleware allow its commands. The registering key needs `process` for it, plus `submit`/`query`/`listen` for what it uses.
+- A changed process becomes a new version; running cases finish on the version they started with.
+
+### Tenants, accounts, sign-in and permissions: the kit
+
+Do not build users, sign-in, tenants, roles or invitations yourself. `npx @kernable/sdk add kit` copies kernable's kit into `./kit` as your own source code (domains `tenancy`, `account`, `identity`, `group`, `invitation` and an authorization middleware), the same in all four languages.
+
+```ts
+import { kitDomains, relation, useAuthorizationStore } from "./kit/src/kit.ts";
+import { KitApi } from "./kit/src/api/api.ts";
+import { signingKeysFrom } from "./kit/src/api/tokens.ts";
+import { CreateGroup } from "./kit/src/group/commands.ts";
+
+relation("shop.order", "owner").set("shop.OrderPlaced", (e) => e.data.customer);   // who owns what, from your events
+useAuthorizationStore("sqlite:authorization.db");
+await new Kernable().app({ service: "kit", domains: [...kitDomains(), shopDomain] }).run();
+
+// in your HTTP API, the one process that sees passwords and tokens:
+const api = new KitApi({ kernable, keys: signingKeysFrom("token-signing.pem"), service });
+const claims = api.check(accessToken);                     // per request, without the kernel
+const context = await api.contextFor(claims, tenantId);    // senderAccount, senderSession, senderTenant, senderIdentity
+await kernable.submit(PlaceOrder.new({ … }), { aggregateId, tenant: tenantId, context });
+
+// permissions are groups per tenant; `when` narrows to a relation:
+CreateGroup.new({ name: "Customers", permissions: [{ pattern: "shop.PlaceOrder" }, { pattern: "shop.CancelOrder", when: "owner" }] });
+```
+
+- The kit's middleware decides **every** command and query from the kit's events; add a middleware of your own only for rules the kit does not express.
+- Run `bootstrap()` (`./kit/src/bootstrap.ts`) once; it may run again and skips what exists. Set a mailer with `useMailer({ send })`; until then mails go to the console.
+- Change the copied kit freely (fields, rules, flows); `kit/fixtures` holds its test cases, so change a case when you change its rule. A newer kit is never installed over yours.
+- Lists a person may only partly see: give the read model `visibility(readModel)`, so it applies the same decision.
+
 ### Middleware
 
 ```ts
@@ -210,6 +261,7 @@ Always:
 - A requirement names the other aggregate by its ID, or by a unique key and value (`{ aggregateType: "vehicle", key: "isin", value, fact: "open" }`, normalised as the key is), so no lookup of the ID is needed first; `absent: true` requires the fact not to be held (an aggregate that does not exist holds none). Omit `domain` for the command's own.
 - Give follow-up and retried commands a fixed ID; submit them from reactors with `ctx.submit`.
 - Mark personal data `personal` and passwords or tokens `secret`.
+- Use the kit for tenants, accounts, sign-in and permissions, and a process for flows that wait or have deadlines, instead of building either yourself.
 - Run everything through `app()` (or apply the membership once per deploy) so the kernel knows what to wait for.
 
 Never:
@@ -219,6 +271,7 @@ Never:
 - Never change, delete or "fix" stored events: add new ones, or raise the version with an upcast.
 - Never put personal data into IDs, event types or the request context: they are not erased.
 - Never let a listener ask its own read model, or a middleware send what it checks itself: the kernel refuses it.
+- Never track a flow's state in a read model and drive it with reactors and scheduled commands when a process can hold it; never let a process change data other than through commands.
 
 ## 6. When something goes wrong
 
@@ -247,6 +300,8 @@ Never:
 ## 8. Where to read more
 
 - Build (how kernable works, guides, kits): https://kernable.com/docs/build/ (architecture, event sourcing, domains, ordering, queries and middleware, processes, data)
+- Business processes: https://kernable.com/docs/build/processes
+- The kit (tenants, accounts, sign-in, groups, invitations): https://kernable.com/docs/build/kits/
 - AI agents calling your commands and queries over MCP: https://kernable.com/docs/build/mcp
 - Run (deploy, back up, monitor, security, availability): https://kernable.com/docs/run/
 - Reference (SDKs, CLI, flags, protocol, errors): https://kernable.com/docs/reference/
