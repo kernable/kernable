@@ -13,6 +13,8 @@ What you get:
 
 A reader follows the writer over the same stream a standby uses: every record of the writer's store, in order, chained by a hash, with the vault values and files they refer to. It checks each record before it writes it to its own SQLite store, and encrypts the vault values with its own vault key. It gets only what the writer may tell: with a standby, only what the standby holds, so a failover never takes back anything a reader has.
 
+<FlowDiagram name="readers" />
+
 | Request on a reader | What it does |
 |---|---|
 | Query | answered by a read model connected to the reader, after the reader's middlewares checked it; waits until the reader holds `min_position` (up to `--query-timeout-ms`) |
@@ -130,6 +132,8 @@ Several processes then run one listener under one name, each as an **instance**.
 - **It is through an event once one instance has handled it.** A settling submit, a listener of a later order and `/ready` wait for the fastest instance, not for all of them. An instance that is gone, or rebuilding from the first event, holds nothing back.
 - **Read models are replicated.** Every instance gets every event, from its own position, and keeps its own state. A query goes to any instance that has reached the query's `min_position`, so it sees what the submit before it wrote, whichever instance answers. A middleware check goes to any instance that has caught up.
 - **Reactors are single.** One instance at a time gets events; the others wait. When the active one goes away, the first waiting one takes over after the last event the group acknowledged, so an email is sent once, not once per machine. Delivery stays at least once: the events the old instance had not acknowledged come again.
+
+<FlowDiagram name="instances" />
 
 ### Name the instance
 

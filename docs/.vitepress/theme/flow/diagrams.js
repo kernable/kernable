@@ -810,3 +810,98 @@ diagrams.pair = {
     ]
   }
 }
+
+/* ------------------------------------------------------------------
+   readers — run/readers: a command through a reader, a query on another copy
+------------------------------------------------------------------ */
+diagrams.readers = {
+  w: 740, h: 320,
+  intro: 'One writer, any number of read-only copies. Every write goes through the writer; queries spread over the readers.',
+  legend: ['cmd', 'evt', 'qry', 'ok', 'kern'],
+  build (g) {
+    g.node('writer', { x: 285, y: 20, w: 170, h: 62, label: 'Writer', sub: 'committed #900', kind: 'kern' })
+    g.node('r1', { x: 60, y: 150, w: 170, h: 62, label: 'Reader 1', sub: 'holds #900', kind: 'qry' })
+    g.node('r2', { x: 510, y: 150, w: 170, h: 62, label: 'Reader 2', sub: 'holds #900', kind: 'qry' })
+    g.node('client', { x: 290, y: 250, w: 160, h: 56, label: 'Client', sub: 'knows both readers', kind: 'cmd' })
+    g.wire('s1', [g.port('writer', 'left', -8), [137, 43], g.port('r1', 'top', -8)])
+    g.wire('fwd', [g.port('r1', 'top', 16), [161, 59], g.port('writer', 'left', 8)])
+    g.wire('s2', [g.port('writer', 'right'), [595, 51], g.port('r2', 'top')])
+    g.wire('c1', [g.port('client', 'left'), [145, 278], g.port('r1', 'bottom')])
+    g.wire('c2', [g.port('client', 'right'), [595, 278], g.port('r2', 'bottom')])
+    g.text(223, 36, 'records')
+    g.text(223, 75, 'commands')
+  },
+  steps () {
+    return [
+      { say: 'The writer streams every record to each reader. Each checks it and writes it to its own store.',
+        hot: ['writer', 'r1', 'r2'], packets: [['s1', { kind: 'evt', label: '#900', dur: 900 }], ['s2', { kind: 'evt', label: '#900', dur: 900, delay: 0 }]] },
+      { say: 'A client sends a command to reader 1.',
+        hot: ['client', 'r1'], packets: [['c1', { kind: 'cmd', label: 'PlaceOrder', dur: 900 }]] },
+      { say: 'Reader 1 forwards it to the writer as it came: signature, ID, vault values.',
+        hot: ['r1', 'writer'], packets: [['fwd', { kind: 'cmd', label: 'PlaceOrder', dur: 900 }]] },
+      { say: 'The writer commits event #901 and streams it to every reader. Reader 1 has it first.',
+        hot: ['writer', 'r1'], packets: [['s1', { kind: 'evt', label: '#901', dur: 900 }]],
+        after: (g) => { g.setSub('writer', 'committed #901'); g.setSub('r1', 'holds #901') } },
+      { say: 'Reader 1 answers once its own copy holds #901, so the next query on it sees the order.',
+        hot: ['r1', 'client'], packets: [['c1', { kind: 'ok', label: 'committed · #901', dur: 900, reverse: true }]] },
+      { say: 'The next query goes to reader 2 and carries the client\'s newest position, 901. Reader 2 holds only #900, so it waits.',
+        hot: ['client', 'r2'], packets: [['c2', { kind: 'qry', label: 'query · min #901', dur: 900 }]],
+        after: (g) => g.setSub('r2', 'holds #900 · query waits') },
+      { say: 'Once its copy holds #901, it answers: saved means visible, on every copy.',
+        hot: ['writer', 'r2', 'client'],
+        packets: [['s2', { kind: 'evt', label: '#901', dur: 800 }], ['c2', { kind: 'ok', label: 'answer', dur: 800, reverse: true, delay: 1000 }]],
+        after: (g) => g.setSub('r2', 'holds #901') }
+    ]
+  }
+}
+
+/* ------------------------------------------------------------------
+   instances — run/readers: one listener on two machines
+------------------------------------------------------------------ */
+diagrams.instances = {
+  w: 740, h: 306,
+  intro: 'The same code on two machines, each process named with KERNABLE_INSTANCE. The kernel treats each listener as one.',
+  legend: ['qry', 'evt', 'ok', 'kern', 'err'],
+  build (g) {
+    g.node('kernel', { x: 40, y: 125, w: 150, h: 60, label: 'Kernel', sub: 'one listener, two instances', kind: 'kern' })
+    g.zone(260, 24, 460, 120, 'Machine A · node-a')
+    g.zone(260, 160, 460, 120, 'Machine B · node-b')
+    g.node('rmA', { x: 280, y: 64, w: 190, h: 56, label: 'Read model', sub: 'own copy · #41', kind: 'qry' })
+    g.node('rxA', { x: 500, y: 64, w: 190, h: 56, label: 'Reactor', sub: 'active', kind: 'evt' })
+    g.node('rmB', { x: 280, y: 200, w: 190, h: 56, label: 'Read model', sub: 'own copy · #41', kind: 'qry' })
+    g.node('rxB', { x: 500, y: 200, w: 190, h: 56, label: 'Reactor', sub: 'waits', kind: 'evt' })
+    // Drawn over machine A's processes while it is away.
+    g.node('rmAgone', { x: 280, y: 64, w: 190, h: 56, label: 'Read model', sub: '✕ machine away', kind: 'err', hidden: true })
+    g.node('rxAgone', { x: 500, y: 64, w: 190, h: 56, label: 'Reactor', sub: '✕ machine away', kind: 'err', hidden: true })
+    g.wire('rmA', [g.port('kernel', 'right', -8), [235, 147], [235, 92], g.port('rmA', 'left')])
+    g.wire('rmB', [g.port('kernel', 'right', 8), [235, 163], [235, 228], g.port('rmB', 'left')])
+    g.wire('rxA', [g.port('kernel', 'top'), [115, 10], [595, 10], g.port('rxA', 'top')])
+    g.wire('rxB', [g.port('kernel', 'bottom'), [115, 294], [595, 294], g.port('rxB', 'bottom')])
+  },
+  steps () {
+    const away = (g) => g.hide('rmA', 'rxA')
+    return [
+      { say: 'Read models are replicated: every instance gets every event and keeps its own copy.',
+        hot: ['kernel', 'rmA', 'rmB'],
+        packets: [['rmA', { kind: 'evt', label: '#42', dur: 900 }], ['rmB', { kind: 'evt', label: '#42', dur: 900, delay: 0 }]],
+        after: (g) => { g.setSub('rmA', 'own copy · #42'); g.setSub('rmB', 'own copy · #42') } },
+      { say: 'A reactor is single: only the active instance gets the event, so the email goes out once.',
+        hot: ['kernel', 'rxA'],
+        packets: [['rxA', { kind: 'evt', label: '#42', dur: 1000 }], ['rxA', { kind: 'ok', label: 'ack #42', dur: 1000, reverse: true, delay: 1200 }]],
+        after: (g) => g.setSub('rxA', 'active · sent #42') },
+      { say: 'The kernel sends #43 on. The reactor on A gets it, but machine A goes away before it acknowledges.',
+        show: ['rmAgone', 'rxAgone'], hot: ['rmAgone', 'rxAgone'],
+        run: async (g) => {
+          await Promise.all([g.packet('rmB', { kind: 'evt', label: '#43', dur: 900 }), g.packet('rxA', { kind: 'evt', label: '#43', dur: 1000 })])
+          away(g); await g.wait(600)
+        },
+        after: (g) => { away(g); g.setSub('rmB', 'own copy · #43') } },
+      { say: 'Read model B still has everything, with its own copy: queries go to it, nothing is lost.',
+        hot: ['rmB'], pause: 1400 },
+      { say: 'The waiting reactor takes over after the last event the group acknowledged. #43 comes again: delivery is at least once.',
+        hot: ['kernel', 'rxB'],
+        packets: [['rxB', { kind: 'evt', label: '#43', dur: 1000 }], ['rxB', { kind: 'ok', label: 'ack #43', dur: 1000, reverse: true, delay: 1200 }]],
+        after: (g) => g.setSub('rxB', 'active · from #43') }
+    ]
+  }
+}
