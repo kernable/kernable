@@ -154,6 +154,22 @@ shopDomain.event("CustomerErased", 1).erases((_d, id) => id);
 
 Personal fields go to the vault (the log keeps references), secret fields only until their command completes, and an erasing event deletes a person's values everywhere in its tenant. Only top-level fields. Files and cache values are not erased with the person.
 
+### Tools for AI agents (MCP)
+
+```ts
+shopDomain.command("Place").tool({
+  description: "Orders material. Up to €1,000 at once, up to €5,000 with a person's approval.",
+  input: { type: "object", properties: { sku: { type: "string" }, qty: { type: "integer", minimum: 1 }, euros: { type: "number" } }, required: ["sku", "qty", "euros"], additionalProperties: false },
+  approval: (i: { euros: number }) => i.euros > 1000 && i.euros <= 5000 && "orders over €1,000 need a person's approval",
+});
+shopDomain.query("ListOrders").tool({ description: "The orders placed so far" });
+// app({ …, mcp: { enabled: true, transport: "http", authenticate: async (req) => ({ senderIdentity: … }) } }); KERNABLE_MCP=off|on|stdio|http:<port> overrides it
+```
+
+- Only commands and queries you describe with `.tool(…)` become tools; each call is an ordinary command or query, signed with the app's key, for the person `authenticate` names, so middleware decides as for any other request.
+- A command tool gets a `request_id`: a model's retry runs once. Side effects outside kernable stay in reactors with fixed command IDs.
+- Never make sign-in, keys, passwords or vault values tools; keep the rules in the command and middleware, not in the tool's description.
+
 ### Changing an event's format
 
 ```ts
@@ -231,6 +247,7 @@ Never:
 ## 8. Where to read more
 
 - Build (how kernable works, guides, kits): https://kernable.com/docs/build/ (architecture, event sourcing, domains, ordering, queries and middleware, processes, data)
+- AI agents calling your commands and queries over MCP: https://kernable.com/docs/build/mcp
 - Run (deploy, back up, monitor, security, availability): https://kernable.com/docs/run/
 - Reference (SDKs, CLI, flags, protocol, errors): https://kernable.com/docs/reference/
 - Everything in one file: https://kernable.com/docs/llms-full.txt

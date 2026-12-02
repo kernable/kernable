@@ -20,6 +20,15 @@ Starting a project on kernable with an AI assistant or a coding agent? Give it k
 
 The file is written for TypeScript, with a table of the Python, Rust and Go spellings; the tutorials show all four in full.
 
+## Let AI agents use your app (MCP)
+
+The files above help an agent **write** code for kernable. The other way round, your app can offer some of its commands and queries as tools to AI agents (Claude, ChatGPT, agent frameworks) over the Model Context Protocol. MCP is built into every SDK and off until you switch it on: a tool call runs as an ordinary command, through your grants, middleware and business rules, signed and recorded, with retries that run once and a person's approval where you ask for one.
+
+- [AI agents over MCP](../build/mcp): describe the tools, switch MCP on (stdio or Streamable HTTP), who acts, approvals.
+- [Shop, part 11: an AI agent](./shop/11-agent): an agent that orders for a customer, within the shop's rules, in all four languages.
+
+kernable itself (the kernel, its CLI and its UI) has no MCP endpoint; the tools are always your app's.
+
 ## The guide
 
 <<< @/public/kernable.AGENTS.md{md}
