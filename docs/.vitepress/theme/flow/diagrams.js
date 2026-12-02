@@ -702,3 +702,111 @@ diagrams.shop = {
     ]
   }
 }
+
+/* ------------------------------------------------------------------
+   standby — run/standby: a write is told only once the standby holds it
+------------------------------------------------------------------ */
+diagrams.standby = {
+  w: 740, h: 220,
+  intro: 'With --replication sync, the primary tells nobody of a write until the standby holds it on its disk.',
+  legend: ['cmd', 'evt', 'ok', 'kern'],
+  build (g) {
+    g.node('client', { x: 20, y: 60, w: 150, h: 56, label: 'Client', sub: 'submits a command', kind: 'cmd' })
+    g.node('primary', { x: 290, y: 56, w: 160, h: 64, label: 'Primary', sub: 'serves', kind: 'kern' })
+    g.node('standby', { x: 570, y: 56, w: 150, h: 64, label: 'Standby', sub: 'serves nothing', kind: 'kern' })
+    g.node('disk', { x: 585, y: 150, w: 120, h: 56, label: 'Its disk', sub: 'up to #48212', kind: 'evt', shape: 'store' })
+    g.wire('in', [g.port('client', 'right'), g.port('primary', 'left')])
+    g.wire('repl', [g.port('primary', 'right', -10), g.port('standby', 'left', -10)])
+    g.wire('ack', [g.port('standby', 'left', 10), g.port('primary', 'right', 10)])
+    g.wire('disk', [g.port('standby', 'bottom'), g.port('disk', 'top')])
+    g.text(510, 64, 'records')
+    g.text(510, 120, 'acknowledgements')
+  },
+  steps () {
+    return [
+      { say: 'A client submits a command to the primary.',
+        hot: ['client', 'primary'], packets: [['in', { kind: 'cmd', label: 'PlaceOrder', dur: 900 }]] },
+      { say: 'The primary writes record #48213 and sends it to the standby, chained to the one before by its hash.',
+        hot: ['primary', 'standby'], packets: [['repl', { kind: 'evt', label: '#48213', dur: 900 }]],
+        after: (g) => g.setSub('primary', 'wrote #48213, waits') },
+      { say: 'The standby checks the record and writes it to its disk.',
+        hot: ['standby', 'disk'], packets: [['disk', { kind: 'evt', dur: 600 }]],
+        after: (g) => g.setSub('disk', 'up to #48213') },
+      { say: 'It acknowledges only what is on its disk.',
+        hot: ['standby', 'primary'], packets: [['ack', { kind: 'ok', label: 'holds #48213', dur: 900 }]],
+        after: (g) => g.setSub('primary', 'standby holds #48213') },
+      { say: 'Only now does the client get its answer. If the primary\'s machine is lost from here on, the standby has the write.',
+        hot: ['primary', 'client'], packets: [['in', { kind: 'ok', label: 'committed ✓', dur: 900, reverse: true }]] }
+    ]
+  }
+}
+
+/* ------------------------------------------------------------------
+   pair — run/standby: a pair with a witness loses its primary
+------------------------------------------------------------------ */
+diagrams.pair = {
+  w: 740, h: 320,
+  intro: 'Two kernels and a witness. The witness keeps who is the primary and whether its standby is in sync, nothing else.',
+  legend: ['cmd', 'evt', 'ok', 'kern', 'err'],
+  build (g) {
+    g.node('witness', { x: 270, y: 20, w: 200, h: 56, label: 'Witness', sub: 'primary: A · term 1', kind: 'kern' })
+    g.node('a', { x: 60, y: 140, w: 170, h: 62, label: 'Kernel A', sub: 'primary · term 1', kind: 'kern' })
+    g.node('b', { x: 510, y: 140, w: 170, h: 62, label: 'Kernel B', sub: 'standby · in sync', kind: 'kern' })
+    // Drawn over A while its machine is lost.
+    g.node('lost', { x: 60, y: 140, w: 170, h: 62, label: 'Kernel A', sub: '✕ machine lost', kind: 'err', hidden: true })
+    g.node('clients', { x: 290, y: 250, w: 160, h: 56, label: 'Clients', sub: 'know both addresses', kind: 'cmd' })
+    g.wire('leaseA', [g.port('a', 'top'), [145, 48], g.port('witness', 'left')])
+    g.wire('leaseB', [g.port('b', 'top'), [595, 48], g.port('witness', 'right')])
+    g.wire('ab', [g.port('a', 'right', -8), g.port('b', 'left', -8)])
+    g.wire('ba', [g.port('b', 'left', 8), g.port('a', 'right', 8)])
+    g.wire('cliA', [g.port('clients', 'left'), [145, 278], g.port('a', 'bottom')])
+    g.wire('cliB', [g.port('clients', 'right'), [595, 278], g.port('b', 'bottom')])
+    g.part('abText', g.text(370, 150, 'records · acknowledgements'))
+  },
+  steps () {
+    const aGone = ['ab', 'ba', 'abText', 'leaseA', 'cliA']
+    const gone = (g) => { g.hide(...aGone); g.setSub('b', 'standby · stream lost') }
+    const back = (g) => { g.hide('lost'); g.setSub('a', 'standby · term 2') }
+    return [
+      { say: 'A is the primary of term 1. It renews its lease with the witness every second.',
+        hot: ['a', 'witness'], packets: [['leaseA', { kind: 'kern', label: 'renew', dur: 900 }]] },
+      { say: 'A write waits for B: A answers the client only once B holds it.',
+        hot: ['clients', 'a', 'b'],
+        packets: [
+          ['cliA', { kind: 'cmd', label: 'PlaceOrder', dur: 800 }],
+          ['ab', { kind: 'evt', label: '#48213', dur: 700, delay: 900 }],
+          ['ba', { kind: 'ok', label: 'ack', dur: 700, delay: 1700 }],
+          ['cliA', { kind: 'ok', label: 'committed ✓', dur: 800, reverse: true, delay: 2500 }]
+        ] },
+      { say: '✕ A\'s machine is lost. B\'s stream from A breaks.',
+        show: ['lost'], hot: ['lost', 'b'],
+        run: async (g) => { gone(g); await g.wait(1300) }, after: gone },
+      { say: 'B may not take over yet: the witness waits until A\'s lease has run out, 3 s plus 1 s for clocks.',
+        hot: ['witness', 'b'],
+        run: async (g) => {
+          for (const left of ['4 s', '3 s', '2 s', '1 s']) { g.setSub('witness', `A's lease: ${left} left`); await g.wait(650) }
+        },
+        after: (g) => g.setSub('witness', 'A\'s lease ran out') },
+      { say: 'B claims the place and becomes the primary of term 2.',
+        hot: ['b', 'witness'],
+        packets: [['leaseB', { kind: 'kern', label: 'claim', dur: 800 }], ['leaseB', { kind: 'ok', label: 'term 2', dur: 800, reverse: true, delay: 950 }]],
+        after: (g) => { g.setSub('witness', 'primary: B · term 2'); g.setSub('b', 'primary · term 2') } },
+      { say: 'Clients find A gone and turn to B by themselves. Commands are idempotent by ID: a resubmit gets the original outcome.',
+        hot: ['clients', 'b'],
+        packets: [['cliB', { kind: 'cmd', label: 'PlaceOrder', dur: 800 }], ['cliB', { kind: 'ok', label: 'answer', dur: 800, reverse: true, delay: 1000 }]] },
+      { say: 'A comes back. The witness names B, so A follows B as its standby and catches up.',
+        show: aGone, hot: ['a', 'witness', 'b'],
+        run: async (g) => {
+          back(g)
+          await g.packet('leaseA', { kind: 'kern', label: 'who is primary?', dur: 800 })
+          await g.packet('leaseA', { kind: 'ok', label: 'B, term 2', dur: 800, reverse: true })
+          await g.packet('ba', { kind: 'evt', label: 'catch up', dur: 900 })
+        },
+        after: back },
+      { say: 'In sync again: B\'s writes wait for A, and A can take over if B is lost.',
+        hot: ['a', 'b', 'witness'],
+        packets: [['ab', { kind: 'ok', label: 'in sync', dur: 800 }], ['leaseB', { kind: 'kern', label: 'standby in sync', dur: 800, delay: 900 }]],
+        after: (g) => { g.setSub('b', 'primary · standby in sync'); g.setSub('witness', 'primary: B · term 2') } }
+    ]
+  }
+}
