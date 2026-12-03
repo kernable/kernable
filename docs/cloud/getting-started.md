@@ -39,20 +39,20 @@ kernable cloud whoami
 
 ## 4. Before your organization's first project
 
-An organization needs three things before its first project:
+An organization needs three things before its first project: its terms accepted, its billing set up,
 
 ```sh
 kernable cloud organizations accept-terms <organization> --company "<your company>" --business
-kernable cloud organizations verify-payment <organization>   # billing: prints a payment page to open
 ```
 
 and a verified email, which your invitation already proved. kernable Cloud is for businesses
 only: the organization's owner accepts the [terms](https://kernable.cloud/terms/), with the
 [data processing agreement](https://kernable.cloud/dpa/), for the company named, and confirms
-with `--business` acting for it (in the console: **Terms** on the organization's page). The
-[privacy policy](https://kernable.cloud/privacy/) says what kernable keeps about you. On the payment page (Stripe), the
-organization's owner subscribes: €149 a month, excluding VAT, with your VAT ID if you have one
-([prices](/cloud/operate#usage-and-prices)). In the console, the same is **Set up billing** on the organization's page.
+with `--business` acting for it (in the console: **Agreements** on the organization's page). The
+[privacy policy](https://kernable.cloud/privacy/) says what kernable keeps about you. Billing:
+during Preview Access kernable sets it up with you and invoices by hand, €149 a month, excluding
+VAT ([prices](/cloud/operate#usage-and-prices)); write to
+[hello@kernable.com](mailto:hello@kernable.com). Paying online on the organization's page comes later.
 `kernable cloud whoami` lists what is still missing for each organization.
 
 ## 5. Your first project
