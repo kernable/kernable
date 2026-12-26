@@ -1,0 +1,5 @@
+# Text files keep LF line endings in every checkout, Windows included: test vectors, fixtures
+# and hashes of files (the Go stubs' proto hash) must match byte for byte.
+* text=auto eol=lf
+# The fuzz seeds are raw inputs (HTTP requests end their lines with CRLF): bytes as they are.
+fuzz/seeds/** -text

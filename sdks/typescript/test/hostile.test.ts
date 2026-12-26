@@ -4,13 +4,13 @@
 import * as grpc from "@grpc/grpc-js";
 import * as protoLoader from "@grpc/proto-loader";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { Kernable, domain } from "../src/index.ts";
-import { TestKernel } from "./kernel.ts";
+import { OVER_TCP, TestKernel, tempDir } from "./kernel.ts";
 
 const PROTO = fileURLToPath(new URL("../../../proto/kernable/v1/kernable.proto", import.meta.url));
 const v1 = (grpc.loadPackageDefinition(protoLoader.loadSync(PROTO, { keepCase: true, longs: Number, defaults: true, oneofs: true })) as any)
@@ -30,8 +30,9 @@ const event = (position: number) => ({
 
 test("a listener handles each event once when the kernel repeats batches or goes back", async () => {
   const keys = new TestKernel(["counters.*"]); // only for its key files
-  const dir = mkdtempSync("/tmp/kn-fake-");
-  const url = `unix:${join(dir, "fake.sock")}`;
+  const dir = tempDir("kn-fake-");
+  // As the test kernels listen: a Unix socket, or a port on 127.0.0.1 (picked when bound).
+  let url = OVER_TCP ? "127.0.0.1:0" : `unix:${join(dir, "fake.sock")}`;
   const hellos: (number | undefined)[] = [];
   const acks: number[] = [];
   const server = new grpc.Server();
@@ -56,7 +57,11 @@ test("a listener handles each event once when the kernel repeats batches or goes
     },
   });
   await new Promise<void>((resolve, reject) =>
-    server.bindAsync(url, grpc.ServerCredentials.createInsecure(), (err) => (err ? reject(err) : resolve())),
+    server.bindAsync(url, grpc.ServerCredentials.createInsecure(), (err, port) => {
+      if (err) return reject(err);
+      if (OVER_TCP) url = `127.0.0.1:${port}`;
+      resolve();
+    }),
   );
   const kernable = new Kernable({ url, key: keys.appKey });
   const handled: number[] = [];

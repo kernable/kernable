@@ -2020,6 +2020,9 @@ class Kernable:
         url = re.sub(r"^https?://", "", url).rstrip("/")
         if insecure is None:
             insecure = os.environ.get("KERNABLE_INSECURE") == "1"
+        unix = next((a for a in (u.strip() for u in url.split(",")) if a.startswith("unix:")), None)
+        if os.name == "nt" and unix:
+            raise ValueError(f"{unix}: Unix sockets are not on this system: connect to host:port")
         if not tls and not insecure and not _local(url):
             raise ValueError(f"{given_url} is not on this machine: connect with TLS (tls=...), or pass "
                              "insecure=True to send in plain text")

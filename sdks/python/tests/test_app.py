@@ -113,7 +113,7 @@ class AppTest(unittest.TestCase):
                 running.join(5)
         overview = out.getvalue().split("\n")
         self.assertEqual(overview[0], "kernable · shop 1.0.0 · Orders", "one overview, no connection lines")
-        self.assertRegex(overview[1], r"^ {2}kernel {6}unix:/tmp/kn-[^ ]+ · key app \([0-9a-f]{12}…\)$")
+        self.assertRegex(overview[1], r"^ {2}kernel {6}(?:unix:/tmp/kn-[^ ]+|127\.0\.0\.1:\d+) · key app \([0-9a-f]{12}…\)$")
         self.assertEqual(overview[2], "  membership  applied: 1 worker, 1 listener")
         self.assertEqual(overview[3:8], [
             "",

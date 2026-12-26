@@ -17,8 +17,20 @@ import (
 func TestARefusedGrantIsNotTriedAgainOnTheSameConnection(t *testing.T) {
 	k := newTestKernel(t, []string{"counters.*"}, kernelOptions{})
 	k.start()
-	proxy := filepath.Join(k.dir, "proxy.sock")
-	l, err := net.Listen("unix", proxy)
+	// The proxy listens as the kernel does: a Unix socket, or a port on 127.0.0.1.
+	var l net.Listener
+	var err error
+	var proxyURL string
+	if overTCP() {
+		l, err = net.Listen("tcp", "127.0.0.1:0")
+		if l != nil {
+			proxyURL = l.Addr().String()
+		}
+	} else {
+		proxy := filepath.Join(k.dir, "proxy.sock")
+		l, err = net.Listen("unix", proxy)
+		proxyURL = "unix:" + proxy
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +43,7 @@ func TestARefusedGrantIsNotTriedAgainOnTheSameConnection(t *testing.T) {
 				return
 			}
 			accepted.Add(1)
-			out, err := net.Dial("unix", strings.TrimPrefix(k.url, "unix:"))
+			out, err := k.dial()
 			if err != nil {
 				in.Close()
 				continue
@@ -45,7 +57,7 @@ func TestARefusedGrantIsNotTriedAgainOnTheSameConnection(t *testing.T) {
 	if err := os.WriteFile(grant, []byte("ff00ff00"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	c, err := New(Options{URL: "unix:" + proxy, Key: k.appKey, Grant: grant})
+	c, err := New(Options{URL: proxyURL, Key: k.appKey, Grant: grant})
 	if err != nil {
 		t.Fatal(err)
 	}

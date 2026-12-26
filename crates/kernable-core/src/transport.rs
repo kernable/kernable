@@ -205,7 +205,7 @@ pub fn connect_lazy_among(
             )
         }
         #[cfg(not(unix))]
-        Some(_) => Err("unix sockets need Unix".into()),
+        Some(_) => Err("Unix sockets are not on this system: connect to host:port".into()),
         None => Ok(sdk_endpoint(
             Endpoint::from_shared(format!("http://{}", tcp_addr(addr)))?,
             several,

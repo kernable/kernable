@@ -200,7 +200,10 @@ test("plain text goes only to a kernel on this machine, unless allowed", () => {
   const kernel = new TestKernel(["counters.*"]);
   try {
     const client = (url: string, insecure?: boolean) => new Kernable({ url, key: kernel.appKey, insecure }).close();
-    for (const url of ["unix:/tmp/k.sock", "http://127.0.0.1:7233", "localhost:7233", "[::1]:7233", "127.0.0.2:7233"]) client(url);
+    const local = ["http://127.0.0.1:7233", "localhost:7233", "[::1]:7233", "127.0.0.2:7233"];
+    if (process.platform !== "win32") local.push("unix:/tmp/k.sock");
+    else assert.throws(() => client("unix:/tmp/k.sock"), /Unix sockets are not on this system/);
+    for (const url of local) client(url);
     for (const url of ["http://10.0.0.5:7233", "kernel.internal:7233", "http://127.0.0.1.example.com:7233"]) {
       assert.throws(() => client(url), /not on this machine/, url);
     }
@@ -345,7 +348,8 @@ test("stop ends a worker at once, also while it waits to reconnect", async () =>
   }
 });
 
-test("a key file others can read is warned about, and a malformed one refused", async () => {
+// File modes: Unix only.
+test("a key file others can read is warned about, and a malformed one refused", { skip: process.platform === "win32" }, async () => {
   const kernel = new TestKernel(["counters.*"]);
   const { chmodSync, writeFileSync } = await import("node:fs");
   const lines: string[] = [];
