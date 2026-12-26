@@ -306,12 +306,11 @@ async fn a_masked_copy_of_a_store_reads_personal_values_as_null_and_writes_its_o
     assert!(!on_disk(&copy.dir, "invoice"), "no files");
     let own = signing::read_secret(&copy.vault_key).unwrap();
     assert_ne!(*own, [6; 32]);
+    #[cfg(unix)]
     assert_eq!(
-        std::fs::metadata(&copy.vault_key)
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
+        std::os::unix::fs::PermissionsExt::mode(
+            &std::fs::metadata(&copy.vault_key).unwrap().permissions()
+        ) & 0o777,
         0o600
     );
 
@@ -598,5 +597,3 @@ fn records_with_a_copy_mark_are_refused_where_they_would_count_as_the_source() {
         .to_string();
     assert!(e.starts_with("the primary is a masked copy"), "{e}");
 }
-
-use std::os::unix::fs::PermissionsExt;

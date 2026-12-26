@@ -200,8 +200,14 @@ fn an_app_prints_one_overview_once_everything_is_connected() {
     let lines: Vec<&str> = stderr.split('\n').collect();
     assert_eq!(lines[0], "kernable · shop 1.0.0 · Orders", "{stderr}");
     let kernel = lines[1]
-        .strip_prefix("  kernel      unix:/tmp/kn-rs-")
+        .strip_prefix("  kernel      ")
         .expect("the kernel line");
+    // The test kernel's address: its socket in the temporary directory, or its port.
+    assert!(
+        kernel.starts_with("unix:") && kernel.contains("kn-rs-")
+            || kernel.starts_with("http://127.0.0.1:"),
+        "{kernel}"
+    );
     let (_, key) = kernel.split_once(" · key app (").expect("the key");
     assert!(key.ends_with("…)") && key.chars().count() == 14, "{key}");
     assert_eq!(

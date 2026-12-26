@@ -22,7 +22,7 @@ fn config(dir: &Path, name: &str, kernel_seed: u8) -> Config {
     Config {
         roots: vec![id(&root())],
         store: format!("sqlite:{}", dir.join(format!("{name}.db")).display()),
-        listen: format!("unix:{}", dir.join(format!("{name}.sock")).display()),
+        listen: common::listen_at(dir, format!("{name}.sock")),
         kernel_key,
         lease_ttl_ms: 2_000,
         checkpoint_interval_ms: 50,
@@ -136,7 +136,7 @@ fn access_toml(copies: &[(&str, Vec<KeyLine>)]) -> String {
 
 /// The relay in `dir`, taking pushes from key 90's.
 async fn start_relay(dir: &Path) -> String {
-    let listen = format!("unix:{}", dir.join("relay.sock").display());
+    let listen = common::listen_at(dir, "relay.sock");
     let config = relay::RelayConfig {
         listen: listen.clone(),
         dir: dir.join("copies"),
@@ -153,7 +153,7 @@ async fn start_relay(dir: &Path) -> String {
 
 /// The relay in `dir` as [`start_relay`] starts it, compacting copies from `compact_at` bytes.
 async fn start_compacting_relay(dir: &Path, compact_at: u64) -> String {
-    let listen = format!("unix:{}", dir.join("relay.sock").display());
+    let listen = common::listen_at(dir, "relay.sock");
     let config = relay::RelayConfig {
         listen: listen.clone(),
         dir: dir.join("copies"),
@@ -472,7 +472,7 @@ async fn a_writer_whose_log_no_longer_continues_the_copy_empties_it_only_when_to
 /// The writer as a process in `dir`, so its store can be changed between runs.
 async fn writer_process(dir: &Path) -> (KillOnDrop, String) {
     std::fs::write(dir.join("kernel.key"), hex(key(3).as_bytes())).unwrap();
-    let addr = format!("unix:{}", dir.join("writer.sock").display());
+    let addr = common::listen_at(dir, "writer.sock");
     let mut process = std::process::Command::new(env!("CARGO_BIN_EXE_kernable"));
     process
         .current_dir(dir)
@@ -696,7 +696,7 @@ async fn a_shared_relay_keeps_each_customers_copy_to_its_own_pushers_and_readers
         ]),
     )
     .unwrap();
-    let listen = format!("unix:{}", dir.0.join("relay.sock").display());
+    let listen = common::listen_at(&dir.0, "relay.sock");
     let config = relay::RelayConfig {
         listen: listen.clone(),
         dir: dir.0.join("copies"),
@@ -1051,7 +1051,7 @@ async fn a_refused_reader_says_so_once_and_follows_once_let_in() {
         std::fs::write(dir.0.join("access.toml"), access_toml(&[("shop.eu", keys)])).unwrap()
     };
     access(false);
-    let listen = format!("unix:{}", dir.0.join("relay.sock").display());
+    let listen = common::listen_at(&dir.0, "relay.sock");
     let config = relay::RelayConfig {
         listen: listen.clone(),
         dir: dir.0.join("copies"),
@@ -1273,7 +1273,7 @@ async fn streams_end_once_their_copy_leaves_the_access_file() {
         std::fs::write(dir.0.join("access.toml"), text).unwrap()
     };
     access(true);
-    let listen = format!("unix:{}", dir.0.join("relay.sock").display());
+    let listen = common::listen_at(&dir.0, "relay.sock");
     let relay_config = relay::RelayConfig {
         listen: listen.clone(),
         dir: dir.0.join("copies"),
@@ -1336,7 +1336,7 @@ async fn stopped_and_revoked_keys_are_refused_on_the_streams_they_hold() {
         .unwrap()
     };
     access("active", "active", "active");
-    let listen = format!("unix:{}", dir.0.join("relay.sock").display());
+    let listen = common::listen_at(&dir.0, "relay.sock");
     let relay_config = relay::RelayConfig {
         listen: listen.clone(),
         dir: dir.0.join("copies"),
@@ -1435,7 +1435,7 @@ async fn a_kernel_becomes_the_writer_of_its_copy_once_the_relay_takes_its_pusher
         .unwrap()
     };
     access("active", None);
-    let listen = format!("unix:{}", dir.0.join("relay.sock").display());
+    let listen = common::listen_at(&dir.0, "relay.sock");
     let relay_config = relay::RelayConfig {
         listen: listen.clone(),
         dir: dir.0.join("copies"),
@@ -1573,7 +1573,7 @@ async fn a_new_reader_gets_the_copy_key_sealed_to_its_key_by_its_grant() {
         submit(&writer_config.listen, place(i)).await.unwrap();
     }
     // The relay takes the writer's own key as the copy's pusher, as with one key per kernel.
-    let listen = format!("unix:{}", dir.0.join("relay.sock").display());
+    let listen = common::listen_at(&dir.0, "relay.sock");
     let relay_config = relay::RelayConfig {
         listen: listen.clone(),
         dir: dir.0.join("copies"),
@@ -1711,7 +1711,7 @@ async fn a_rotated_copy_key_reaches_granted_readers_and_the_copy_begins_anew_und
     for i in 0..3 {
         submit(&writer_config.listen, place(i)).await.unwrap();
     }
-    let listen = format!("unix:{}", dir.0.join("relay.sock").display());
+    let listen = common::listen_at(&dir.0, "relay.sock");
     let relay_config = relay::RelayConfig {
         listen: listen.clone(),
         dir: dir.0.join("copies"),

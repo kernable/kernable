@@ -30,7 +30,18 @@ fn binary() -> PathBuf {
     });
     let target =
         std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), PathBuf::from);
-    target.join("debug").join("kernable")
+    target
+        .join("debug")
+        .join(format!("kernable{}", std::env::consts::EXE_SUFFIX))
+}
+
+/// A free TCP port on 127.0.0.1 (free when asked: another process may take it before use).
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
 }
 
 pub struct TestKernel {
@@ -41,7 +52,7 @@ pub struct TestKernel {
     store: String,
     flags: Vec<String>,
     /// The kernel and its watchdog.
-    child: Mutex<Option<(Child, Child)>>,
+    child: Mutex<Option<(Child, Option<Child>)>>,
 }
 
 impl TestKernel {
@@ -50,7 +61,7 @@ impl TestKernel {
     /// `["--lease-ttl-ms", "500"]`.
     pub fn new(command_types: &[&str], extra: &[&str]) -> TestKernel {
         // Short: Unix socket paths are limited to ~104 bytes.
-        let dir = PathBuf::from(format!("/tmp/kn-rs-{}-{}", std::process::id(), unique()));
+        let dir = std::env::temp_dir().join(format!("kn-rs-{}-{}", std::process::id(), unique()));
         std::fs::create_dir_all(&dir).unwrap();
         let kernable = |args: &[&str]| {
             let out = Command::new(binary())
@@ -89,7 +100,15 @@ impl TestKernel {
         grant.extend(["data_read=shop.*", "data_write=shop.*", "cache=shop.*"]);
         kernable(&grant);
         let store = format!("sqlite:{}", dir.join("k.db").display());
-        let url = format!("unix:{}", dir.join("kernable.sock").display());
+        // A Unix socket where there are; elsewhere (or with `KERNABLE_TEST_TCP` set) a port on
+        // 127.0.0.1, which the kernel listens on as plain `host:port`.
+        let (url, listen) = if cfg!(unix) && std::env::var_os("KERNABLE_TEST_TCP").is_none() {
+            let socket = format!("unix:{}", dir.join("kernable.sock").display());
+            (socket.clone(), socket)
+        } else {
+            let addr = format!("127.0.0.1:{}", free_port());
+            (format!("http://{addr}"), addr)
+        };
         let mut flags: Vec<String> = [
             "--root",
             "root.pub",
@@ -100,7 +119,7 @@ impl TestKernel {
             "--instance-key",
             "kernel.key",
             "--listen",
-            &url,
+            &listen,
         ]
         .iter()
         .map(|s| (*s).to_owned())
@@ -128,11 +147,24 @@ impl TestKernel {
         let watchdog = watchdog(child.id());
         *self.child.lock().unwrap() = Some((child, watchdog));
         let socket = self.dir.join("kernable.sock");
-        let tcp = self.url.strip_prefix("https://").map(str::to_owned);
-        for _ in 0..250 {
+        let tcp = self
+            .url
+            .strip_prefix("https://")
+            .or_else(|| self.url.strip_prefix("http://"))
+            .map(str::to_owned);
+        // Up to 30 s; a refused connect on Windows takes ~2 s unless bounded.
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
             let up = match &tcp {
-                Some(addr) => std::net::TcpStream::connect(addr).is_ok(),
+                Some(addr) => std::net::TcpStream::connect_timeout(
+                    &addr.parse().unwrap(),
+                    Duration::from_millis(200),
+                )
+                .is_ok(),
+                #[cfg(unix)]
                 None => std::os::unix::net::UnixStream::connect(&socket).is_ok(),
+                #[cfg(not(unix))]
+                None => unreachable!("{}: no Unix sockets here", socket.display()),
             };
             if up {
                 return;
@@ -153,12 +185,7 @@ impl TestKernel {
             .unwrap()
             .status;
         assert!(status.success());
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let addr = format!("127.0.0.1:{port}");
+        let addr = format!("127.0.0.1:{}", free_port());
         let at = kernel.flags.iter().position(|f| f == "--listen").unwrap();
         kernel.flags[at + 1] = addr.clone();
         kernel.flags.extend(
@@ -187,11 +214,13 @@ impl TestKernel {
 
     /// Kills the kernel (SIGKILL).
     pub fn kill(&self) {
-        if let Some((mut child, mut watchdog)) = self.child.lock().unwrap().take() {
+        if let Some((mut child, watchdog)) = self.child.lock().unwrap().take() {
             let _ = child.kill();
             let _ = child.wait();
-            let _ = watchdog.kill();
-            let _ = watchdog.wait();
+            if let Some(mut watchdog) = watchdog {
+                let _ = watchdog.kill();
+                let _ = watchdog.wait();
+            }
         }
     }
 
@@ -263,12 +292,18 @@ pub async fn eventually(mut done: impl FnMut() -> bool) {
 
 /// A shell reading a pipe from this process. However this process ends (a timeout, Ctrl-C),
 /// the pipe closes and the shell kills the kernel `pid`; kill the watchdog once it is gone.
-fn watchdog(pid: u32) -> Child {
-    Command::new("sh")
-        .args(["-c", &format!("read _; kill -9 {pid} 2>/dev/null")])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap()
+fn watchdog(pid: u32) -> Option<Child> {
+    // Windows: no shell to wait in; a kernel left by a test that died is ended by hand.
+    if cfg!(not(unix)) {
+        return None;
+    }
+    Some(
+        Command::new("sh")
+            .args(["-c", &format!("read _; kill -9 {pid} 2>/dev/null")])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    )
 }

@@ -262,7 +262,7 @@ fn write_state(path: &Path, state: &WitnessState) -> Result<(), BoxError> {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
     };
-    std::fs::File::open(dir)?.sync_all()?;
+    crate::sync_dir(dir)?;
     Ok(())
 }
 
@@ -551,15 +551,13 @@ pub async fn run(config: WitnessConfig) -> Result<(), BoxError> {
     }
     let router = builder.add_service(WitnessServiceServer::new(api));
     match transport::unix_path(&listen) {
+        #[cfg(not(unix))]
+        Some(path) => Err(crate::no_unix_sockets(path))?,
+        #[cfg(unix)]
         Some(path) => {
-            use std::os::unix::fs::FileTypeExt;
-            if std::fs::metadata(path).is_ok_and(|m| m.file_type().is_socket()) {
-                std::fs::remove_file(path)?;
-            }
-            let listener = tokio::net::UnixListener::bind(path)?;
-            // Its owner and group connect, as to a kernel's socket: a proxy in front of it too,
+            // Its owner and group connect, as to a kernel's socket (0660): a proxy in front of it too,
             // through an ACL.
-            crate::socket_mode(path)?;
+            let listener = crate::bind_unix(path)?;
             router
                 .serve_with_incoming(tokio_stream::wrappers::UnixListenerStream::new(listener))
                 .await?;

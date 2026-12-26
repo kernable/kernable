@@ -273,12 +273,18 @@ async fn host() {
     tokio::spawn(async move { running.run().await });
     app.ready().await;
     println!("ready");
-    let mut term =
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).unwrap();
-    tokio::select! {
-        _ = term.recv() => {}
-        _ = tokio::signal::ctrl_c() => {}
+    // SIGTERM where there is one; Ctrl+C everywhere.
+    #[cfg(unix)]
+    {
+        let mut term =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).unwrap();
+        tokio::select! {
+            _ = term.recv() => {}
+            _ = tokio::signal::ctrl_c() => {}
+        }
     }
+    #[cfg(not(unix))]
+    let _ = tokio::signal::ctrl_c().await;
     app.stop();
     tokio::time::sleep(Duration::from_millis(200)).await;
     std::process::exit(0);

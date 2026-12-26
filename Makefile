@@ -1,4 +1,4 @@
-.PHONY: test check check-rust check-crash check-sdks check-docs prune py parity check-packages flaky torture fuzz docs soak
+.PHONY: test check check-rust check-crash check-windows check-sdks check-docs prune py parity check-packages flaky torture fuzz docs soak
 # The simple tier: syntax, types and in-process tests, with no kernel or worker process and no
 # real waiting. Runs in about a minute; `make check` runs everything.
 test: py
@@ -43,6 +43,13 @@ check-crash: prune
 	CARGO_TARGET_DIR=target/crash cargo test -p kernable-kernel --features crash-points --test crashes
 	CARGO_TARGET_DIR=target/crash cargo test -p kernable-kernel --features crash-points --test replication_crashes
 	CARGO_TARGET_DIR=target/crash cargo test -p kernable-kernel --features crash-points --test move_crashes
+
+# Windows, from this machine: lints and builds the workspace (tests included) for
+# x86_64-pc-windows-gnu with zig as the C compiler and linker (cargo install cargo-zigbuild; zig;
+# rustup target add x86_64-pc-windows-gnu). It runs nothing: CI's windows job runs the tests.
+check-windows:
+	cargo-zigbuild clippy --target x86_64-pc-windows-gnu --target-dir target-windows --workspace --all-targets -- -D warnings
+	cargo-zigbuild zigbuild --target x86_64-pc-windows-gnu --target-dir target-windows --bin kernable
 
 # The TypeScript and Python SDKs against a real kernel; then the kits' tests
 # that need a kernel (the TypeScript kit's `npm run check`, the Python kit's tests/e2e_*.py).

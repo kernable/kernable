@@ -70,6 +70,8 @@ pub fn new_vault(store: &str, path: &str) -> Result<Vault, BoxError> {
     }
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
+    // Readable by the owner only; on other systems the directory\'s permissions apply.
+    #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let mut file = options.open(path).map_err(|e| format!("{path}: {e}"))?;
     file.write_all(Zeroizing::new(format!("{}\n", hex::encode(key.as_slice()))).as_bytes())?;

@@ -292,13 +292,16 @@ fn plain_text_goes_only_to_a_kernel_on_this_machine_unless_allowed() {
             options
         })
     };
-    for url in [
-        "unix:/tmp/k.sock",
+    let mut local = vec![
         "http://127.0.0.1:7233",
         "localhost:7233",
         "[::1]:7233",
         "127.0.0.2:7233",
-    ] {
+    ];
+    if cfg!(unix) {
+        local.push("unix:/tmp/k.sock");
+    }
+    for url in local {
         assert!(client(url, false).is_ok(), "{url}");
     }
     for url in [
@@ -596,6 +599,8 @@ async fn keys_child() {
     drop(Kernable::new(Options::new(std::path::PathBuf::from(key))).unwrap());
 }
 
+// File modes: Unix only.
+#[cfg(unix)]
 #[test]
 fn a_key_file_others_can_read_is_warned_about() {
     use std::os::unix::fs::PermissionsExt;

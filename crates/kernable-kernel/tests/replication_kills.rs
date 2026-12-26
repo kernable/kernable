@@ -12,6 +12,9 @@
 //! `KERNABLE_PAIR_SEEDS=<a,b,…>` the seeds of the model test (1,2,3 by default),
 //! `KERNABLE_PAIR_STEPS=<n>` its faults per seed (8 by default).
 
+// Kernels killed with signals, sockets swapped by symlinks.
+#![cfg(unix)]
+
 mod common;
 
 use std::{
@@ -52,7 +55,7 @@ fn coin() -> bool {
 /// What the tests of a pair keep in their directory.
 impl Dir {
     fn sock(&self, name: &str) -> String {
-        format!("unix:{}", self.0.join(format!("{name}.sock")).display())
+        common::listen_at(&self.0, format!("{name}.sock"))
     }
 
     fn store(&self, name: &str) -> String {
