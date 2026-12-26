@@ -6,13 +6,16 @@ You need Node.js ≥ 22.18, Python ≥ 3.10, Rust (stable) or Go ≥ 1.26 for th
 
 ## 1. Install the kernel
 
-```sh
+::: code-group
+```sh [macOS, Linux]
 curl -fsSL https://kernable.com/install.sh | sh
 ```
+```powershell [Windows]
+irm https://kernable.com/install.ps1 | iex
+```
+:::
 
-The script installs the kernel on macOS and Linux; on Windows, run it and all the steps below in WSL, with the Linux commands.
-
-It installs `kernable` into `~/.local/bin`; if that is not on your `PATH` yet, the script says so and how to add it. `kernable start` runs the kernel, the other commands create keys and grants and verify a log (`kernable` alone lists them).
+On macOS and Linux the script installs `kernable` into `~/.local/bin`; if that is not on your `PATH` yet, it says so and how to add it. On Windows, in PowerShell, it installs `kernable.exe` into `%LOCALAPPDATA%\kernable\bin` and adds that to your `PATH` ([Run kernable on Windows](/run/windows)); the steps below are the same there, with `python` for `python3` and `py\Scripts\` for `py/bin/`. `kernable start` runs the kernel, the other commands create keys and grants and verify a log (`kernable` alone lists them).
 
 ## 2. Start a kernel
 

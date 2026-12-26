@@ -2,6 +2,8 @@
 
 This page takes a bare Linux machine (Debian 12 or Ubuntu 24.04 and newer, x86_64 or arm64) to a kernel that starts with the machine, keeps its data on a disk you chose, and runs your services next to it. It is the same `kernable node` that runs kernable anywhere else; what it adds is the machine around it: a user, a directory, a systemd unit, a firewall.
 
+Servers run Linux. On Windows the kernel runs for development and a single machine: [Run kernable on Windows](/run/windows).
+
 ## 1. Install
 
 ```sh

@@ -97,6 +97,7 @@ const SIDEBARS = {
         { text: "Run kernable on your own servers", link: "/run/self-host" },
         { text: "Deploy, upgrade and roll back", link: "/run/deploy" },
         { text: "Monitor kernable", link: "/run/monitor" },
+        { text: "Run kernable on Windows", link: "/run/windows" },
       ],
     },
     {
