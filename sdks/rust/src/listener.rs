@@ -2246,9 +2246,17 @@ mod tests {
     fn client(dir: &Path) -> Kernable {
         let key = dir.join("app.key");
         std::fs::write(&key, "11".repeat(32)).unwrap();
-        let private = <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o600);
-        std::fs::set_permissions(&key, private).unwrap();
+        #[cfg(unix)]
+        {
+            let private =
+                <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o600);
+            std::fs::set_permissions(&key, private).unwrap();
+        }
+        // No kernel there: the test never connects.
+        #[cfg(unix)]
         let url = format!("unix:{}", dir.join("none.sock").display());
+        #[cfg(not(unix))]
+        let url = "127.0.0.1:1".to_string();
         Kernable::new(Options::new(&key).url(url).deployment("v1")).unwrap()
     }
 

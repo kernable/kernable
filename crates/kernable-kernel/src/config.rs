@@ -1142,11 +1142,11 @@ pub fn snapshots_next_to(store: &str) -> String {
     let stem = path
         .file_stem()
         .map_or("kernable".into(), |s| s.to_string_lossy());
-    format!(
-        "sqlite:{}",
-        path.with_file_name(format!("{stem}-snapshots.db"))
-            .display()
-    )
+    // The directory as written (its separators too), the file name changed.
+    let text = path.to_string_lossy();
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let dir = text.strip_suffix(&*name).unwrap_or_default();
+    format!("sqlite:{dir}{stem}-snapshots.db")
 }
 
 /// Keys `--key-command` unwrapped, by file: the command runs once per file until SIGHUP
@@ -1283,6 +1283,8 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
+    // `cat` and a shell script stand in for the unwrapping tool.
+    #[cfg(unix)]
     #[test]
     fn a_key_command_unwraps_key_files_and_its_failures_are_named() {
         let dir = std::env::temp_dir().join(format!("kn-keycmd-{}", std::process::id()));

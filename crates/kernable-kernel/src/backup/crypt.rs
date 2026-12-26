@@ -56,6 +56,8 @@ impl BackupKey {
         getrandom::fill(key.as_mut()).map_err(|_| "no randomness")?;
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
+        // Readable by the owner only; on other systems the directory\'s permissions apply.
+        #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         let mut file = options
             .open(path)

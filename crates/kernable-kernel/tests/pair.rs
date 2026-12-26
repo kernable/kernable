@@ -2,6 +2,9 @@
 //! own once the primary is gone, the new primary commits alone without a standby, and the old
 //! primary comes back as its standby.
 
+// Pairs through symlinked Unix sockets, stopped with signals.
+#![cfg(unix)]
+
 mod common;
 
 use std::{
@@ -125,7 +128,7 @@ async fn pass(
 /// The witness the kernels name (`witness.sock`) and the generation file every kernel and the
 /// witness read: generation 1 of a new pair.
 fn witness_address(dir: &Path) -> String {
-    format!("unix:{}", dir.join("witness.sock").display())
+    common::listen_at(dir, "witness.sock")
 }
 
 fn first_generation(dir: &Path) -> std::path::PathBuf {
@@ -158,9 +161,9 @@ fn node_config(dir: &Path, name: &str, kernel_seed: u8, node_seed: u8) -> Config
     )
     .unwrap();
     let store = format!("sqlite:{}", dir.join(format!("{name}.db")).display());
-    let listen = format!("unix:{}", dir.join(format!("{name}.sock")).display());
+    let listen = common::listen_at(dir, format!("{name}.sock"));
     // The other kernel and every client reach it through its plug.
-    let advertise = format!("unix:{}", dir.join(format!("{name}-plug.sock")).display());
+    let advertise = common::listen_at(dir, format!("{name}-plug.sock"));
     Config {
         roots: vec![id(&root())],
         store,
@@ -191,7 +194,7 @@ fn node_config(dir: &Path, name: &str, kernel_seed: u8, node_seed: u8) -> Config
             sync: true,
             follow: None,
             pair: Some(Pair {
-                witness: format!("unix:{}", dir.join("witness.sock").display()),
+                witness: common::listen_at(dir, "witness.sock"),
                 node_key,
                 advertise,
                 witness_generation: dir.join("witness.generation"),
@@ -252,14 +255,14 @@ async fn a_pair_fails_over_on_its_own_and_the_old_primary_comes_back_as_its_stan
     let dir = Dir::new("pair");
     let state = dir.0.join("witness.state");
     tokio::spawn(witness::run(WitnessConfig {
-        listen: format!("unix:{}", dir.0.join("witness.sock").display()),
+        listen: common::listen_at(&dir.0, "witness.sock"),
         roots: vec![id(&root())],
         state: state.clone(),
         lease_ms: LEASE_MS,
         tls: None,
         generation: first_generation(&dir.0),
     }));
-    wait_for(&format!("unix:{}", dir.0.join("witness.sock").display())).await;
+    wait_for(&common::listen_at(&dir.0, "witness.sock")).await;
     let witnessed = || {
         Witness::open(&state, Duration::from_millis(LEASE_MS))
             .unwrap()
@@ -385,7 +388,7 @@ async fn a_primary_alone_tells_nothing_once_its_lease_runs_out() {
     let state = dir.0.join("witness.state");
     // The kernel reaches the witness through a plug (`witness.sock` in its config).
     tokio::spawn(witness::run(WitnessConfig {
-        listen: format!("unix:{}", dir.0.join("witness-real.sock").display()),
+        listen: common::listen_at(&dir.0, "witness-real.sock"),
         roots: vec![id(&root())],
         state: state.clone(),
         lease_ms: LEASE_MS,
@@ -456,7 +459,7 @@ async fn a_primary_the_witness_replaced_stops() {
     let dir = Dir::new("pair-deposed");
     let state = dir.0.join("witness.state");
     tokio::spawn(witness::run(WitnessConfig {
-        listen: format!("unix:{}", dir.0.join("witness-real.sock").display()),
+        listen: common::listen_at(&dir.0, "witness-real.sock"),
         roots: vec![id(&root())],
         state: state.clone(),
         lease_ms: LEASE_MS,
@@ -519,14 +522,14 @@ async fn a_revoked_standby_is_not_named_in_sync() {
     let dir = Dir::new("pair-revoked");
     let state = dir.0.join("witness.state");
     tokio::spawn(witness::run(WitnessConfig {
-        listen: format!("unix:{}", dir.0.join("witness.sock").display()),
+        listen: common::listen_at(&dir.0, "witness.sock"),
         roots: vec![id(&root())],
         state: state.clone(),
         lease_ms: LEASE_MS,
         tls: None,
         generation: first_generation(&dir.0),
     }));
-    wait_for(&format!("unix:{}", dir.0.join("witness.sock").display())).await;
+    wait_for(&common::listen_at(&dir.0, "witness.sock")).await;
     let (a_config, b_config) = (
         node_config(&dir.0, "a", 3, 11),
         node_config(&dir.0, "b", 8, 12),
@@ -561,14 +564,14 @@ async fn a_switchover_hands_the_primary_role_over_without_waiting_for_the_lease(
     let dir = Dir::new("pair-switch");
     let state = dir.0.join("witness.state");
     tokio::spawn(witness::run(WitnessConfig {
-        listen: format!("unix:{}", dir.0.join("witness.sock").display()),
+        listen: common::listen_at(&dir.0, "witness.sock"),
         roots: vec![id(&root())],
         state: state.clone(),
         lease_ms: LEASE_MS,
         tls: None,
         generation: first_generation(&dir.0),
     }));
-    wait_for(&format!("unix:{}", dir.0.join("witness.sock").display())).await;
+    wait_for(&common::listen_at(&dir.0, "witness.sock")).await;
     let witnessed = || {
         Witness::open(&state, Duration::from_millis(LEASE_MS))
             .unwrap()
@@ -654,7 +657,7 @@ async fn a_standby_takes_over_from_a_primary_the_network_cut_off_silently() {
     let dir = Dir::new("pair-cut");
     let state = dir.0.join("witness.state");
     tokio::spawn(witness::run(WitnessConfig {
-        listen: format!("unix:{}", dir.0.join("witness-real.sock").display()),
+        listen: common::listen_at(&dir.0, "witness-real.sock"),
         roots: vec![id(&root())],
         state: state.clone(),
         lease_ms: LEASE_MS,
@@ -761,7 +764,7 @@ async fn an_old_witness_back_after_both_kernels_took_generation_2_makes_nobody_p
     // both kernels, which still name the old one: A reads it before its next question to the
     // witness, B learns it from A on their stream.
     w1.abort();
-    let new_address = format!("unix:{}", dir.0.join("witness2.sock").display());
+    let new_address = common::listen_at(&dir.0, "witness2.sock");
     write_generation(&dir.0.join("witness.generation"), 2, &new_address);
     until("both kernels took generation 2", || {
         kept(&a_config).starts_with("2\n") && kept(&b_config).starts_with("2\n")

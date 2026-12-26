@@ -184,7 +184,8 @@ async fn personal_fields_and_secrets_live_in_the_vault_and_an_erasing_event_dele
     // Neither the email nor the password is in any file of the kernel in clear.
     for entry in std::fs::read_dir(&kernel.dir).unwrap() {
         let path = entry.unwrap().path();
-        if !path.is_file() {
+        // Lock files are empty, and Windows refuses to read one the kernel holds.
+        if !path.is_file() || path.extension().is_some_and(|e| e == "lock") {
             continue;
         }
         let bytes = std::fs::read(&path).unwrap();
