@@ -240,6 +240,7 @@ step_binaries() {
   [ -z "$run" ] || { gh run cancel "$run" -R "$REPO" >/dev/null && echo "  cancelled the workflow run $run"; }
   rm -f "$DIST"/kernable-*.tar.gz "$DIST/SHA256SUMS"
   logged binaries "$ROOT/scripts/build-binaries.sh" "$VERSION"
+  # This machine builds no Windows archive (it needs MSVC): only the workflow's release has one.
   [ "$(ls "$DIST"/kernable-*.tar.gz | wc -l | tr -d ' ')" = 4 ] || fail "not 4 archives in $DIST"
   cat "$DIST/SHA256SUMS"
 }

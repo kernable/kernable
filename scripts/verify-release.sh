@@ -2,8 +2,8 @@
 # Checks a published release as a user gets it, outside this repository: the binary from
 # install.sh on this machine, the SDKs from npm, PyPI, crates.io and the Go module proxy
 # (installed into fresh projects, imported, their kit copied out), and the GitHub release. GitHub's release workflow
-# runs it on a Linux and a macOS runner, scripts/release.sh on this machine; it can run on its
-# own any time.
+# runs it on a Linux, a macOS and a Windows runner (Git Bash; there install.ps1), scripts/release.sh
+# on this machine; it can run on its own any time.
 #
 #   scripts/verify-release.sh <version>
 #
@@ -17,6 +17,9 @@ DIR=$(mktemp -d /tmp/kv-XXXX)
 trap 'rm -rf "$DIR"' EXIT
 cd "$DIR"
 fail() { echo "FAILED: $*" >&2; exit 1; }
+case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) WINDOWS=1 ;; *) WINDOWS=0 ;; esac
+# Python: `python` and the venv's Scripts\ on Windows.
+if [ $WINDOWS = 1 ]; then PYTHON=python VENV_BIN=Scripts; else PYTHON=python3 VENV_BIN=bin; fi
 ok() { echo "  ok  $*"; }
 
 # Asks `check` (a command) every 30 s for up to 15 minutes.
@@ -36,9 +39,16 @@ latest=$(curl -fsSL "$SITE/download/latest")
 [ "$latest" = "$VERSION" ] || fail "$SITE/download/latest says $latest"
 ok "download/latest is $VERSION"
 
-curl -fsSL "$SITE/install.sh" | KERNABLE_INSTALL="$DIR/bin" sh >/dev/null
-"$DIR/bin/kernable" --version | grep -q "$VERSION" || fail "install.sh installed $("$DIR/bin/kernable" --version)"
-ok "install.sh on $(uname -sm)"
+if [ $WINDOWS = 1 ]; then
+  KERNABLE_INSTALL=$(cygpath -w "$DIR/bin") powershell -NoProfile -ExecutionPolicy Bypass \
+    -Command "irm $SITE/install.ps1 | iex" >/dev/null || fail "install.ps1"
+  installer=install.ps1
+else
+  curl -fsSL "$SITE/install.sh" | KERNABLE_INSTALL="$DIR/bin" sh >/dev/null
+  installer=install.sh
+fi
+"$DIR/bin/kernable" --version | grep -q "$VERSION" || fail "$installer installed $("$DIR/bin/kernable" --version)"
+ok "$installer on $(uname -sm)"
 
 eventually "@kernable/sdk@$VERSION on npm" npm view "@kernable/sdk@$VERSION" version
 mkdir npm && (cd npm && npm init -y >/dev/null && npm pkg set type=module \
@@ -50,11 +60,11 @@ ok "npm: @kernable/sdk $VERSION installs, imports, carries its kit"
 
 pypi() { curl -fsS -o /dev/null "https://pypi.org/pypi/kernable-sdk/$VERSION/json"; }
 eventually "kernable-sdk $VERSION on PyPI" pypi
-python3 -m venv py
+$PYTHON -m venv py
 # The index's simple pages may lag its JSON: install until it finds the version.
-eventually "pip install kernable-sdk==$VERSION" py/bin/pip install -q --no-cache-dir "kernable-sdk==$VERSION"
-(mkdir pykit && cd pykit && ../py/bin/python -c 'from kernable import Kernable, domain' \
-  && ../py/bin/kernable-sdk add kit >/dev/null && [ -f kit/README.md ]) \
+eventually "pip install kernable-sdk==$VERSION" "py/$VENV_BIN/python" -m pip install -q --no-cache-dir "kernable-sdk==$VERSION"
+(mkdir pykit && cd pykit && "../py/$VENV_BIN/python" -c 'from kernable import Kernable, domain' \
+  && "../py/$VENV_BIN/kernable-sdk" add kit >/dev/null && [ -f kit/README.md ]) \
   || fail "kernable-sdk $VERSION: import or kit"
 ok "PyPI: kernable-sdk $VERSION installs, imports, carries its kit"
 
@@ -81,7 +91,9 @@ mkdir gomod
 ok "Go: $GOMOD v$VERSION builds in a new module, carries its kit"
 
 assets=$(gh release view "v$VERSION" -R kernable/kernable --json assets -q '.assets | length')
-[ "$assets" -ge 5 ] || fail "the GitHub release v$VERSION has $assets files, not the 4 archives and SHA256SUMS"
+[ "$assets" -ge 6 ] || fail "the GitHub release v$VERSION has $assets files, not the 5 archives and SHA256SUMS"
+gh release view "v$VERSION" -R kernable/kernable --json assets -q '.assets[].name' \
+  | grep -qx "kernable-$VERSION-x86_64-pc-windows-msvc.zip" || fail "the GitHub release v$VERSION has no Windows zip"
 ok "GitHub release v$VERSION with $assets files"
 
 echo "== kernable $VERSION verified"

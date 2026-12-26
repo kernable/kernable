@@ -512,7 +512,8 @@ async fn a_grant_presented_by_several_requests_at_once_lets_each_of_them_in() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_kernel_with_many_grants_starts_at_once() {
     const N: u32 = 20_000;
-    let started = std::time::Instant::now();
+    // From when the grants are stored: writing them is the test's own work, and slow on Windows.
+    let started = std::sync::Mutex::new(std::time::Instant::now());
     let env = start_wrapped(
         "keys-many-grants",
         |_, _| {},
@@ -524,11 +525,12 @@ async fn a_kernel_with_many_grants_starts_at_once() {
                 let k = ed25519_dalek::SigningKey::from_bytes(&seed);
                 store.save_grant(&grant(&k, &[("query", &["*"])])).unwrap();
             }
+            *started.lock().unwrap() = std::time::Instant::now();
             store
         },
     )
     .await;
-    let took = started.elapsed();
+    let took = started.lock().unwrap().elapsed();
     assert!(took < Duration::from_secs(30), "the start took {took:?}");
     // All of them count.
     let mut seed = [0u8; 32];

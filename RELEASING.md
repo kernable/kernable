@@ -36,9 +36,11 @@ a stop the same command goes on where it stopped (`--from <step>` repeats from a
      `proxy.golang.org` so `go get` and pkg.go.dev have it; the GitHub release with the notes, the archives, `SHA256SUMS` and
      build provenance for each archive (`gh attestation verify <archive> -R kernable/kernable`);
      the archives to `https://kernable.com/download/<version>/`, checked as served, then
-     `download/latest` and `download/install.sh` (served as `https://kernable.com/install.sh`);
+     `download/latest`, `download/install.sh` and `download/install.ps1` (served as
+     `https://kernable.com/install.sh` and `https://kernable.com/install.ps1`);
      the documentation to `https://kernable.com/docs/`.
-   - Last, `scripts/verify-release.sh` on a Linux and a macOS runner.
+   - Last, `scripts/verify-release.sh` on a Linux, a macOS and a Windows runner (there with
+     `install.ps1`).
    A part already done is skipped (a version a registry has, a release that exists), so failed
    jobs can be re-run there; then `--from workflow`.
 6. **verify**: `scripts/verify-release.sh <version>` on this machine: `install.sh`,
@@ -65,8 +67,10 @@ Each archive and package carries the MIT license (`LICENSE`); each SDK also carr
 kit, as `kit/LICENSE`.
 
 Not automated yet: the container image (`IMAGE=1 scripts/build-binaries.sh` writes
-`image-<arch>.tar`; the registry is not chosen yet), a Windows build, signing the archives
-beyond build provenance and SHA256SUMS.
+`image-<arch>.tar`; the registry is not chosen yet), signing the archives beyond build
+provenance and SHA256SUMS (`kernable.exe` is not code-signed: Windows SmartScreen may warn on a
+downloaded copy). The Windows zip is built only by the workflow (it needs MSVC): `--local`
+releases have no Windows archive.
 
 ## An example of NOTES.md
 

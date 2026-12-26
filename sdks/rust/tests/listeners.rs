@@ -38,7 +38,9 @@ struct Id {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_reactors_settling_submit_waits_for_the_read_models_before_it_not_for_itself() {
-    let kernel = TestKernel::new(&["shop.*"], &["--settle-timeout-ms", "2000"]);
+    // Waiting for itself would take the whole settle timeout: far above what a busy machine
+    // needs for one submit and one query.
+    let kernel = TestKernel::new(&["shop.*"], &["--settle-timeout-ms", "10000"]);
     kernel.start().await;
     let kernable = kernel.client();
 
@@ -95,7 +97,7 @@ async fn a_reactors_settling_submit_waits_for_the_read_models_before_it_not_for_
                     s.lock().unwrap().push(answer);
                     s.lock()
                         .unwrap()
-                        .push(started.elapsed() < Duration::from_secs(1));
+                        .push(started.elapsed() < Duration::from_secs(5));
                     Ok(())
                 }
             });
