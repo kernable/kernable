@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -47,11 +48,20 @@ type kernelOptions struct {
 func newTestKernel(t *testing.T, commandTypes []string, o kernelOptions) *testKernel {
 	t.Helper()
 	// Short: Unix socket paths are limited to ~104 bytes.
-	dir, err := os.MkdirTemp("/tmp", "kn-go-")
+	base := "/tmp"
+	if runtime.GOOS == "windows" {
+		base = ""
+	}
+	dir, err := os.MkdirTemp(base, "kn-go-")
 	if err != nil {
 		t.Fatal(err)
 	}
-	k := &testKernel{t: t, dir: dir, url: "unix:" + filepath.Join(dir, "kernable.sock"), appKey: filepath.Join(dir, "app.key"), store: "sqlite:" + filepath.Join(dir, "k.db")}
+	// A Unix socket where there are; elsewhere (or with KERNABLE_TEST_TCP set) a port on 127.0.0.1.
+	url := "unix:" + filepath.Join(dir, "kernable.sock")
+	if overTCP() {
+		url = fmt.Sprintf("127.0.0.1:%d", freePort(t))
+	}
+	k := &testKernel{t: t, dir: dir, url: url, appKey: filepath.Join(dir, "app.key"), store: "sqlite:" + filepath.Join(dir, "k.db")}
 	for _, name := range []string{"root", "kernel", "app"} {
 		k.cli("keys", "new", name)
 	}
@@ -92,14 +102,37 @@ func (k *testKernel) start() {
 	if err := k.cmd.Start(); err != nil {
 		k.t.Fatal(err)
 	}
-	for i := 0; i < 300; i++ {
-		if c, err := net.Dial("unix", strings.TrimPrefix(k.url, "unix:")); err == nil {
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); {
+		if c, err := k.dial(); err == nil {
 			c.Close()
 			return
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	k.t.Fatal("kernel did not start")
+}
+
+// overTCP: the test kernels listen on 127.0.0.1 ports, on Windows (no Unix sockets) or with
+// KERNABLE_TEST_TCP set (to check that path on Unix).
+func overTCP() bool {
+	return runtime.GOOS == "windows" || os.Getenv("KERNABLE_TEST_TCP") != ""
+}
+
+func freePort(t *testing.T) int {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port
+}
+
+// dial connects to the kernel's socket, bounded: a refused connect on Windows takes seconds.
+func (k *testKernel) dial() (net.Conn, error) {
+	if path, ok := strings.CutPrefix(k.url, "unix:"); ok {
+		return net.Dial("unix", path)
+	}
+	return net.DialTimeout("tcp", k.url, 200*time.Millisecond)
 }
 
 func (k *testKernel) stop() {

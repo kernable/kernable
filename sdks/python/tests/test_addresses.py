@@ -11,7 +11,7 @@ import unittest
 from unittest import mock
 
 from kernable import Kernable
-from tests.kernel import TestKernel
+from tests.kernel import TestKernel, connect, gone_url
 from tests.test_sdk import counter
 
 
@@ -20,7 +20,7 @@ class SeveralAddresses(unittest.TestCase):
         kernel = TestKernel(["counters.*"])
         kernel.start()
         self.addCleanup(kernel.dispose)
-        gone = f"unix:{kernel.dir}/gone.sock"
+        gone = gone_url(kernel.dir)
         with mock.patch.dict(os.environ, {"KERNABLE_LOG": "off"}):
             k = Kernable(f"{gone},{kernel.url}", kernel.app_key, timeout_s=10)
         self.addCleanup(k.close)
@@ -36,7 +36,7 @@ class SeveralAddresses(unittest.TestCase):
         kernel = TestKernel(["counters.*"])
         kernel.start()
         self.addCleanup(kernel.dispose)
-        proxied, freeze = _freezable_proxy(kernel.url.removeprefix("unix:"))
+        proxied, freeze = _freezable_proxy(kernel.url)
         # The worker connects directly: what is measured is the client's turn (through the
         # proxy, the one kernel behind both addresses would lease the next command to the frozen
         # worker session until its lease ran out).
@@ -66,7 +66,7 @@ class Connections(unittest.TestCase):
         kernel = TestKernel(["counters.*"])
         kernel.start()
         self.addCleanup(kernel.dispose)
-        proxied, _, accepted = _counting_proxy(kernel.url.removeprefix("unix:"))
+        proxied, _, accepted = _counting_proxy(kernel.url)
         # Hex, but no Grant: the kernel refuses it as unreadable.
         grant = os.path.join(kernel.dir, "damaged.grant")
         with open(grant, "w") as f:
@@ -89,7 +89,7 @@ def _counting_proxy(to: str):
 
 
 def _freezable_proxy(to: str, on_accept=lambda: None) -> tuple[str, threading.Event]:
-    """A TCP proxy to the kernel's socket at `to` that can be frozen, as when the network cuts a
+    """A TCP proxy to the kernel at `to` (its URL) that can be frozen, as when the network cuts a
     kernel off without a word (a partition): its address and the switch."""
     frozen = threading.Event()
     listener = socket.create_server(("127.0.0.1", 0))
@@ -114,8 +114,7 @@ def _freezable_proxy(to: str, on_accept=lambda: None) -> tuple[str, threading.Ev
         while True:
             tcp, _ = listener.accept()
             on_accept()
-            unix = socket.socket(socket.AF_UNIX)
-            unix.connect(to)
+            unix = connect(to)
             threading.Thread(target=pump, args=(tcp, unix), daemon=True).start()
             threading.Thread(target=pump, args=(unix, tcp), daemon=True).start()
 

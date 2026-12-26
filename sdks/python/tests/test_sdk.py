@@ -176,7 +176,13 @@ class Connection(unittest.TestCase):
     def test_plain_text_goes_only_to_a_kernel_on_this_machine_unless_allowed(self):
         kernel = TestKernel(["counters.*"])
         self.addCleanup(kernel.dispose)
-        for url in ("unix:/tmp/k.sock", "http://127.0.0.1:7233", "localhost:7233", "[::1]:7233", "127.0.0.2:7233"):
+        local = ["http://127.0.0.1:7233", "localhost:7233", "[::1]:7233", "127.0.0.2:7233"]
+        if os.name != "nt":
+            local.append("unix:/tmp/k.sock")
+        else:
+            with self.assertRaisesRegex(ValueError, "Unix sockets are not on this system"):
+                Kernable("unix:/tmp/k.sock", kernel.app_key)
+        for url in local:
             Kernable(url, kernel.app_key).close()
         for url in ("http://10.0.0.5:7233", "kernel.internal:7233", "http://127.0.0.1.example.com:7233"):
             with self.assertRaisesRegex(ValueError, "not on this machine", msg=url):
@@ -312,6 +318,7 @@ class Keys(unittest.TestCase):
             with self.assertRaises(ValueError):
                 k.enqueue("counters", "Counter", "c1", "Increment", {"by": bad})
 
+    @unittest.skipIf(os.name == "nt", "file modes: Unix only")
     def test_a_key_file_others_can_read_is_warned_about(self):
         kernel = TestKernel(["counters.*"])
         self.addCleanup(kernel.dispose)

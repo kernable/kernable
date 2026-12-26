@@ -19,7 +19,7 @@ function client(options: { deployment?: string } = {}): { kernable: Kernable; do
   const dir = mkdtempSync(join(tmpdir(), "kn-dep-"));
   const key = join(dir, "app.key");
   writeFileSync(key, "11".repeat(32));
-  const kernable = new Kernable({ url: `unix:${join(dir, "none.sock")}`, key, ...options });
+  const kernable = new Kernable({ url: "127.0.0.1:1", key, ...options });
   return { kernable, done: () => (kernable.close(), rmSync(dir, { recursive: true, force: true })) };
 }
 

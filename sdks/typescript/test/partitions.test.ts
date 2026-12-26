@@ -27,11 +27,11 @@ test("one client serves the tenants of two partitions", async () => {
   const p1 = new TestKernel(["counters.*"], ["--partition", "p1"]);
   p1.cli("keys", "new", "node");
   p1.cli("grant", "root.key", "node.pub", "replicate=*");
+  await p1.start(); // first: its address is known once it listens
   const p2 = new TestKernel(["counters.*"], ["--partition", "p2", "--control", p1.url, "--instance-key", "node.key"]);
   for (const file of ["root.pub", "app.key", "app.pub", "app.grant", "node.key", "node.grant"]) {
     copyFileSync(join(p1.dir, file), join(p2.dir, file));
   }
-  await p1.start();
   await p2.start();
   const map = { epoch: 1, partitions: { p1: [p1.url], p2: [p2.url] }, default: "p1", control: "p1", tenants: { acme: "p2" } };
   writeFileSync(join(p1.dir, "map.json"), JSON.stringify(map));

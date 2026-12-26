@@ -8,6 +8,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { Kernable, Rejected, approve, decline, domain } from "../src/index.ts";
 import { TestKernel, freePort } from "./kernel.ts";
@@ -164,7 +165,7 @@ test("an agent orders over MCP: recorded, once, refused over the limit, approved
 test("over stdio: the agent starts the app, talks JSON lines, and the app ends with its input", async () => {
   const kernel = new TestKernel(["notes.*"]);
   await kernel.start();
-  const child = spawn(process.execPath, [new URL("./mcp-stdio-app.ts", import.meta.url).pathname], {
+  const child = spawn(process.execPath, [fileURLToPath(new URL("./mcp-stdio-app.ts", import.meta.url))], {
     env: { ...process.env, KERNABLE_MCP: "stdio", KERNABLE_URL: kernel.url, KERNABLE_KEY: kernel.appKey, KERNABLE_LOG: "warn" },
     stdio: ["pipe", "pipe", "inherit"],
   });

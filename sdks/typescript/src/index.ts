@@ -2095,6 +2095,8 @@ export class Kernable {
     const explicit = options.grant !== undefined || env.KERNABLE_GRANT !== undefined;
     const url = options.url ?? env.KERNABLE_URL ?? "http://127.0.0.1:7233";
     const tls = options.tls ?? tlsFromEnv();
+    const unix = process.platform === "win32" && url.split(",").map((a) => a.trim()).find((a) => a.startsWith("unix:"));
+    if (unix) throw new Error(`${unix}: Unix sockets are not on this system: connect to host:port`);
     if (!tls && !(options.insecure ?? env.KERNABLE_INSECURE === "1") && !local(url)) {
       throw new Error(`${url} is not on this machine: connect with TLS (Options.tls), or set Options.insecure to send in plain text`);
     }

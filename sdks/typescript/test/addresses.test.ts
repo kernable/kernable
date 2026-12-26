@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { Kernable, domain } from "../src/index.ts";
-import { TestKernel } from "./kernel.ts";
+import { TestKernel, connectTarget, goneUrl } from "./kernel.ts";
 
 const counters = domain("counters");
 const counter = counters.aggregate("Counter", 0)
@@ -17,7 +17,7 @@ const counter = counters.aggregate("Counter", 0)
 test("a kernel that cannot be reached hands over to the next address", async () => {
   const kernel = new TestKernel(["counters.*"]);
   await kernel.start();
-  const gone = `unix:${join(kernel.dir, "gone.sock")}`;
+  const gone = await goneUrl(kernel.dir);
   const kernable = new Kernable({ url: `${gone},${kernel.url}`, key: kernel.appKey, timeoutMs: 10_000 });
   const worker = kernable.worker(counter);
   const running = worker.run({ reconnectMs: 50 });
@@ -35,10 +35,10 @@ test("a kernel that cannot be reached hands over to the next address", async () 
 });
 
 /**
- * A TCP proxy to the kernel's socket at `to` that can be frozen, as when the network cuts a
+ * A TCP proxy to the kernel at `kernelUrl` that can be frozen, as when the network cuts a
  * kernel off without a word (a partition): its address, the switch, and its end.
  */
-async function freezableProxy(to: string): Promise<{ url: string; freeze: () => void; close: () => void }> {
+async function freezableProxy(kernelUrl: string): Promise<{ url: string; freeze: () => void; close: () => void }> {
   let frozen = false;
   const sockets: Socket[] = [];
   const pump = (from: Socket, into: Socket) =>
@@ -47,7 +47,7 @@ async function freezableProxy(to: string): Promise<{ url: string; freeze: () => 
       if (!frozen) into.write(chunk);
     });
   const server = createServer((tcp) => {
-    const unix = createConnection(to);
+    const unix = createConnection(connectTarget(kernelUrl));
     sockets.push(tcp, unix);
     pump(tcp, unix);
     pump(unix, tcp);
@@ -71,7 +71,7 @@ async function freezableProxy(to: string): Promise<{ url: string; freeze: () => 
 test("a pair client turns to the other kernel within seconds when one is cut off", async () => {
   const kernel = new TestKernel(["counters.*"]);
   await kernel.start();
-  const proxy = await freezableProxy(kernel.url.replace(/^unix:/, ""));
+  const proxy = await freezableProxy(kernel.url);
   // The worker connects directly: what is measured is the client's turn (through the proxy, the
   // one kernel behind both addresses would lease the next command to the frozen worker session
   // until its lease ran out).
@@ -105,11 +105,10 @@ test("a pair client turns to the other kernel within seconds when one is cut off
 test("a refused grant is not tried again on the same connection", async () => {
   const kernel = new TestKernel(["counters.*"]);
   await kernel.start();
-  const socket = kernel.url.replace(/^unix:/, "");
   let accepted = 0;
   const server = createServer((tcp) => {
     accepted++;
-    const unix = createConnection(socket);
+    const unix = createConnection(connectTarget(kernel.url));
     tcp.pipe(unix).pipe(tcp);
     tcp.on("error", () => {});
     unix.on("error", () => {});

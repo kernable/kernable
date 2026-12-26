@@ -4,12 +4,23 @@ import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection, createServer } from "node:net";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import type { TlsFiles } from "../src/rpc.ts";
 
-// KERNABLE_BIN=release uses release binaries, e.g. for measurements.
-const BIN = new URL(`../../../target/${process.env.KERNABLE_BIN ?? "debug"}/`, import.meta.url).pathname;
+// KERNABLE_BIN=release uses release binaries, e.g. for measurements; KERNABLE_TEST_KERNEL names one.
+const BIN = fileURLToPath(new URL(`../../../target/${process.env.KERNABLE_BIN ?? "debug"}/`, import.meta.url));
+export const WINDOWS = process.platform === "win32";
+/** The kernel binary. */
+export const KERNABLE = process.env.KERNABLE_TEST_KERNEL || join(BIN, WINDOWS ? "kernable.exe" : "kernable");
+/** The test kernels listen on 127.0.0.1 ports: on Windows (no Unix sockets), or with KERNABLE_TEST_TCP set. */
+export const OVER_TCP = WINDOWS || !!process.env.KERNABLE_TEST_TCP;
+/** A new directory for a test; short on Unix, where socket paths are limited to ~104 bytes. */
+export function tempDir(prefix: string): string {
+  return mkdtempSync(join(WINDOWS ? tmpdir() : "/tmp", prefix));
+}
 
 export interface TestKernelOptions {
   /** Listen on 127.0.0.1 with mutual TLS instead of a Unix socket; see `tlsFiles`. */
@@ -35,7 +46,7 @@ export function freePort(): Promise<number> {
 }
 
 export class TestKernel {
-  readonly dir = mkdtempSync("/tmp/kn-"); // short: Unix socket paths are limited to ~104 bytes
+  readonly dir = tempDir("kn-");
   readonly socket = join(this.dir, "kernable.sock");
   url = `unix:${this.socket}`;
   /** Client TLS files for `app` when started with `tls`. */
@@ -56,7 +67,7 @@ export class TestKernel {
    */
   constructor(commandTypes: string[], extraFlags: string[] = [], options: TestKernelOptions = {}) {
     this.options = options;
-    const kernable = (...args: string[]) => execFileSync(join(BIN, "kernable"), args, { cwd: this.dir, encoding: "utf8" });
+    const kernable = (...args: string[]) => execFileSync(KERNABLE, args, { cwd: this.dir, encoding: "utf8" });
     if (options.tls) {
       kernable("certs", "new", this.dir, "app");
       const file = (name: string) => join(this.dir, name);
@@ -84,8 +95,8 @@ export class TestKernel {
   private async configure(): Promise<void> {
     if (this.configured) return;
     this.configured = true;
+    if (this.options.tls || OVER_TCP) this.url = `127.0.0.1:${await freePort()}`;
     if (this.options.tls) {
-      this.url = `127.0.0.1:${await freePort()}`;
       this.flags.push("--tls-cert", "kernel.tls.crt", "--tls-key", "kernel.tls.key", "--tls-client-ca", "ca.tls.crt");
     }
     this.flags.push("--listen", this.url);
@@ -98,9 +109,9 @@ export class TestKernel {
 
   async start(): Promise<void> {
     await this.configure();
-    this.process = spawn(join(BIN, "kernable"), ["start", ...this.flags], { cwd: this.dir, stdio: "ignore" });
+    this.process = spawn(KERNABLE, ["start", ...this.flags], { cwd: this.dir, stdio: "ignore" });
     this.watchdog = watchdog(this.process.pid!);
-    for (let i = 0; i < 200; i++) {
+    for (const deadline = Date.now() + 30_000; Date.now() < deadline; ) {
       if (await accepts(this.url)) return;
       await new Promise((r) => setTimeout(r, 20));
     }
@@ -120,7 +131,7 @@ export class TestKernel {
   /** Runs `kernable <args>` in the kernel's directory: whether it succeeded, and its stdout. */
   cli(...args: string[]): { ok: boolean; out: string } {
     try {
-      return { ok: true, out: execFileSync(join(BIN, "kernable"), args, { cwd: this.dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }) };
+      return { ok: true, out: execFileSync(KERNABLE, args, { cwd: this.dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }) };
     } catch (err) {
       return { ok: false, out: String((err as { stdout?: string }).stdout ?? "") };
     }
@@ -128,7 +139,7 @@ export class TestKernel {
 
   /** Output of `kernable verify` on the event log. */
   verify(): string {
-    return execFileSync(join(BIN, "kernable"), ["verify", this.store, join(this.dir, "kernel.pub")], {
+    return execFileSync(KERNABLE, ["verify", this.store, join(this.dir, "kernel.pub")], {
       encoding: "utf8",
     });
   }
@@ -144,18 +155,31 @@ export class TestKernel {
  * timeout, Ctrl-C, a crash), the pipe closes and the shell kills the kernel `pid`; kill the
  * watchdog once the kernel is gone. It does not keep this process alive.
  */
-function watchdog(pid: number): ChildProcess {
+function watchdog(pid: number): ChildProcess | undefined {
+  if (WINDOWS) return undefined; // no sh: a kernel left over ends with the runner
   const w = spawn("sh", ["-c", `read _; kill -9 ${pid} 2>/dev/null`], { stdio: ["pipe", "ignore", "ignore"] });
   w.unref();
   (w.stdin as unknown as { unref(): void }).unref();
   return w;
 }
 
+/** Where `net.createConnection` reaches a kernel at `url`: its Unix socket, or host and port. */
+export function connectTarget(url: string): { path: string } | { host: string; port: number } {
+  if (url.startsWith("unix:")) return { path: url.slice("unix:".length) };
+  const [host, port] = url.replace(/^https?:\/\//, "").split(":");
+  return { host, port: Number(port) };
+}
+
+/** An address on this machine where no kernel listens, as the test kernels listen. */
+export async function goneUrl(dir: string): Promise<string> {
+  return OVER_TCP ? `127.0.0.1:${await freePort()}` : `unix:${join(dir, "gone.sock")}`;
+}
+
 function accepts(url: string): Promise<boolean> {
-  const [host, port] = url.split(":");
-  const target = url.startsWith("unix:") ? { path: url.slice("unix:".length) } : { host, port: Number(port) };
   return new Promise((resolve) => {
-    const s = createConnection(target);
+    const s = createConnection(connectTarget(url));
+    // Bounded: a refused connect on Windows takes seconds.
+    s.setTimeout(200, () => (s.destroy(), resolve(false)));
     s.once("connect", () => (s.end(), resolve(true)));
     s.once("error", () => resolve(false));
   });

@@ -300,6 +300,12 @@ fn plain_text_goes_only_to_a_kernel_on_this_machine_unless_allowed() {
     ];
     if cfg!(unix) {
         local.push("unix:/tmp/k.sock");
+    } else {
+        let refused = client("unix:/tmp/k.sock", false).err();
+        assert!(
+            matches!(&refused, Some(Error::Config(m)) if m.contains("Unix sockets are not on this system")),
+            "{refused:?}"
+        );
     }
     for url in local {
         assert!(client(url, false).is_ok(), "{url}");

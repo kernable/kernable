@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -90,6 +91,13 @@ func New(o Options) (*Client, error) {
 			return nil, err
 		}
 	}
+	if runtime.GOOS == "windows" {
+		for _, a := range strings.Split(url, ",") {
+			if a = strings.TrimSpace(a); strings.HasPrefix(a, "unix:") {
+				return nil, fmt.Errorf("%s: Unix sockets are not on this system: connect to host:port", a)
+			}
+		}
+	}
 	if files == nil && !o.Insecure && os.Getenv("KERNABLE_INSECURE") != "1" && !local(url) {
 		return nil, fmt.Errorf("%s is not on this machine: connect with TLS (Options.TLS), or set Options.Insecure to send in plain text", url)
 	}
@@ -146,6 +154,10 @@ func tlsFromEnv() (*TLSFiles, error) {
 // warnIfShared warns if other users can read the key file: whoever reads it can sign as this
 // process.
 func warnIfShared(log *logger, key string) {
+	// Windows has no such mode: the folder's permissions apply.
+	if runtime.GOOS == "windows" {
+		return
+	}
 	fi, err := os.Stat(key)
 	if err != nil {
 		return

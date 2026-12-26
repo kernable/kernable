@@ -4,7 +4,6 @@ twice when batches repeat or go back, nor acknowledge what it did not handle."""
 import json
 import os
 import shutil
-import tempfile
 import threading
 import time
 import unittest
@@ -16,7 +15,7 @@ import grpc
 from kernable import Kernable, domain
 from kernable.v1 import kernable_pb2 as pb
 from kernable.v1 import kernable_pb2_grpc as rpc
-from tests.kernel import TestKernel
+from tests.kernel import OVER_TCP, TestKernel, temp_dir
 
 
 def event(position: int) -> pb.Event:
@@ -52,13 +51,17 @@ class HostileKernel(unittest.TestCase):
     def test_a_listener_handles_each_event_once_when_the_kernel_repeats_batches_or_goes_back(self):
         keys = TestKernel(["counters.*"])  # only for its key files
         self.addCleanup(keys.dispose)
-        directory = tempfile.mkdtemp(prefix="kn-fake-", dir="/tmp")
+        directory = temp_dir("kn-fake-")
         self.addCleanup(shutil.rmtree, directory, True)
         fake = FakeKernel()
         server = grpc.server(futures.ThreadPoolExecutor(max_workers=4))
         rpc.add_ListenerServiceServicer_to_server(fake, server)
-        url = f"unix:{directory}/fake.sock"
-        server.add_insecure_port(url)
+        # As the test kernels listen: a Unix socket, or a port on 127.0.0.1 (picked when bound).
+        if OVER_TCP:
+            url = f"127.0.0.1:{server.add_insecure_port('127.0.0.1:0')}"
+        else:
+            url = f"unix:{directory}/fake.sock"
+            server.add_insecure_port(url)
         server.start()
         self.addCleanup(server.stop, None)
         env = mock.patch.dict(os.environ, {"KERNABLE_LOG": "off"})

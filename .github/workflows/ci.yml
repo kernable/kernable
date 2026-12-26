@@ -97,3 +97,46 @@ jobs:
       - run: cargo test --no-fail-fast -p kernable-core -p kernable-store -p kernable-kernel -p kernable-sdk -p kernable-kit --tests
         env:
           KERNABLE_TEST_KERNEL: ${{ github.workspace }}\target\debug\kernable.exe
+
+  # Windows: the TypeScript, Python and Go SDKs against the kernel built here (beside `windows`).
+  windows-sdks:
+    name: windows (SDKs)
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      KERNABLE_TEST_KERNEL: ${{ github.workspace }}\target\debug\kernable.exe
+      KERNABLE_LOG: warn
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install  # the toolchain pinned in rust-toolchain.toml
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: sdks
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: sdks/go/go.mod
+          cache-dependency-path: sdks/go/go.sum
+      - run: cargo build --bin kernable
+      - name: Go SDK
+        working-directory: sdks/go
+        run: go vet ./... && go test -count=1 ./...
+      - name: TypeScript SDK
+        working-directory: sdks/typescript
+        run: npm ci --no-audit --no-fund && npx tsc && node --test test/unit/*.test.ts test/*.test.ts
+      - name: Python SDK
+        working-directory: sdks/python
+        run: |
+          python -m venv .venv
+          .venv/Scripts/python -m pip install -q -r requirements.txt -r ../../kits/python/requirements.txt
+          .venv/Scripts/python -m grpc_tools.protoc -I../../proto --python_out=. --grpc_python_out=. kernable/v1/kernable.proto
+          .venv/Scripts/python check_grpc_floor.py
+          .venv/Scripts/python -m unittest discover tests

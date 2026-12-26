@@ -39,7 +39,7 @@ async function connectedLines(level: string): Promise<string[]> {
 
 test("a worker and a listener log where they connected and what they handle", async () => {
   const id = "\\([0-9a-f]{12}…\\)";
-  const url = "unix:/tmp/kn-[^ ]+";
+  const url = "(?:unix:/tmp/kn-[^ ]+|127\\.0\\.0\\.1:\\d+)";
   const [listener, worker, ...rest] = await connectedLines("info");
   assert.deepEqual(rest, []);
   assert.match(listener, new RegExp(`^listener orders  connected to ${url} · key app ${id} · from 0 · reads shop\\.Placed, billing\\.\\* · answers shop\\.GetOrder$`));
@@ -77,7 +77,7 @@ test("an app prints one overview once everything is connected", async () => {
   assert.equal(lines.length, 1, "one overview, no connection lines");
   const overview = lines[0].split("\n");
   assert.equal(overview[0], "kernable · shop 1.0.0 · Orders");
-  assert.match(overview[1], /^ {2}kernel {6}unix:\/tmp\/kn-[^ ]+ · key app \([0-9a-f]{12}…\)$/);
+  assert.match(overview[1], /^ {2}kernel {6}(?:unix:\/tmp\/kn-[^ ]+|127\.0\.0\.1:\d+) · key app \([0-9a-f]{12}…\)$/);
   assert.equal(overview[2], "  membership  applied: 1 worker, 1 listener");
   assert.deepEqual(overview.slice(3, 8), [
     "",
