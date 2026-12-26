@@ -323,6 +323,24 @@ fn sync_dir(dir: &Path) -> std::io::Result<()> {
     crate::sync_dir(dir)
 }
 
+/// Cuts the log `file` at `path` to `len` bytes, on the disk. Windows lets a handle opened for
+/// appending add only: it cuts through one opened for writing (later appends still go to the end).
+fn cut(file: &File, path: &Path, len: u64) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        let _ = path;
+        file.set_len(len)?;
+        file.sync_all()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = file;
+        let writer = OpenOptions::new().write(true).open(path)?;
+        writer.set_len(len)?;
+        writer.sync_all()
+    }
+}
+
 /// One copy's log as it stands.
 struct Log {
     dir: PathBuf,
@@ -355,8 +373,7 @@ impl Log {
         let file = OpenOptions::new().read(true).append(true).open(&path)?;
         if file.metadata()?.len() > end {
             tracing::warn!(path = %path.display(), at = end, "the copy's log ends in a torn frame: cut off");
-            file.set_len(end)?;
-            file.sync_all()?;
+            cut(&file, &path, end)?;
         }
         let mut log = Log {
             dir: dir.to_owned(),
@@ -481,10 +498,7 @@ impl Log {
     fn cut_to_end(&mut self) -> Result<(), Status> {
         let len = self.file.metadata().map_err(internal)?.len();
         if len != self.end {
-            self.file
-                .set_len(self.end)
-                .and_then(|()| self.file.sync_data())
-                .map_err(|e| {
+            cut(&self.file, &self.dir.join("log"), self.end).map_err(|e| {
                     Status::internal(format!(
                         "the copy's log has {} bytes after its last whole frame that cannot be cut: {e}",
                         len.saturating_sub(self.end)
