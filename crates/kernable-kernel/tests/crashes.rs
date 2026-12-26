@@ -200,7 +200,7 @@ async fn crash_and_recover(point: &str, round: u32) {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("kernel.key"), hex(key(3).as_bytes())).unwrap();
-    let addr = format!("unix:{}", dir.join("k.sock").display());
+    let addr = common::listen_at(&dir, "k.sock");
     let store = store_url(&dir);
     // The client, worker and listener present their grants, as the SDKs do.
     let flags = [
@@ -356,7 +356,7 @@ async fn random_kills_under_load_lose_nothing() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("kernel.key"), hex(key(3).as_bytes())).unwrap();
-    let addr = format!("unix:{}", dir.join("k.sock").display());
+    let addr = common::listen_at(&dir, "k.sock");
     let store = store_url(&dir);
     let flags = [
         "--root",
@@ -602,7 +602,7 @@ async fn state_crash_and_recover(point: &str, round: u32) {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("kernel.key"), hex(key(3).as_bytes())).unwrap();
-    let addr = format!("unix:{}", dir.join("k.sock").display());
+    let addr = common::listen_at(&dir, "k.sock");
     let store = store_url(&dir);
     let vault = format!("sqlite:{}", dir.join("vault.db").display());
     let flags = [

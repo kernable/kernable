@@ -24,7 +24,6 @@ use std::{
     collections::HashMap,
     fs::{File, OpenOptions},
     io::{Read, Write},
-    os::unix::fs::FileExt,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, PoisonError,
@@ -281,7 +280,7 @@ fn scan(path: &Path) -> std::io::Result<(Vec<Frame>, u64)> {
 /// written is told as such, never passed on.
 fn read_frame(file: &File, frame: &Frame) -> std::io::Result<PushRequest> {
     let mut buf = vec![0; HEADER + frame.len as usize];
-    file.read_exact_at(&mut buf, frame.offset)?;
+    read_exact_at(file, &mut buf, frame.offset)?;
     let (header, payload) = buf.split_at(HEADER);
     if sum(payload) != header[21..29] {
         return Err(std::io::Error::new(
@@ -295,8 +294,33 @@ fn read_frame(file: &File, frame: &Frame) -> std::io::Result<PushRequest> {
     PushRequest::decode(payload).map_err(std::io::Error::other)
 }
 
+/// Fills `buf` from `file` at `offset`, without moving the position appends use.
+#[cfg(unix)]
+fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> std::io::Result<()> {
+    std::os::unix::fs::FileExt::read_exact_at(file, buf, offset)
+}
+
+/// Fills `buf` from `file` at `offset`. Windows moves the file's position as it reads; the log
+/// is opened for appending, so writes still go to its end.
+#[cfg(windows)]
+fn read_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> std::io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !buf.is_empty() {
+        match file.seek_read(buf, offset) {
+            Ok(0) => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => {
+                buf = &mut buf[n..];
+                offset += n as u64;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
 fn sync_dir(dir: &Path) -> std::io::Result<()> {
-    File::open(dir)?.sync_all()
+    crate::sync_dir(dir)
 }
 
 /// One copy's log as it stands.
@@ -2090,13 +2114,11 @@ pub async fn run(config: RelayConfig) -> Result<(), BoxError> {
                 .max_encoding_message_size(replication::MAX_MESSAGE_BYTES),
         );
     match transport::unix_path(&listen) {
+        #[cfg(not(unix))]
+        Some(path) => Err(crate::no_unix_sockets(path))?,
+        #[cfg(unix)]
         Some(path) => {
-            use std::os::unix::fs::FileTypeExt;
-            if std::fs::metadata(path).is_ok_and(|m| m.file_type().is_socket()) {
-                std::fs::remove_file(path)?;
-            }
-            let listener = tokio::net::UnixListener::bind(path)?;
-            crate::socket_mode(path)?;
+            let listener = crate::bind_unix(path)?;
             router
                 .serve_with_incoming(tokio_stream::wrappers::UnixListenerStream::new(listener))
                 .await?;
@@ -2148,8 +2170,9 @@ mod tests {
         };
         assert_eq!(log.hash_at(2).unwrap(), Some(vec![2; 32]));
         // One byte of the first frame's payload changed, as by someone with the disk.
-        let file = OpenOptions::new().write(true).open(d.join("log")).unwrap();
-        file.write_all_at(&[0xff], HEADER as u64 + 3).unwrap();
+        let mut file = OpenOptions::new().write(true).open(d.join("log")).unwrap();
+        std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(HEADER as u64 + 3)).unwrap();
+        file.write_all(&[0xff]).unwrap();
         let e = log.hash_at(2).unwrap_err();
         assert_eq!(
             e.downcast_ref::<std::io::Error>().map(|e| e.kind()),

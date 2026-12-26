@@ -2,6 +2,9 @@
 //! that connection: HTTP/2 keeps headers in a table both sides share, so a header damaged on
 //! the way stays wrong there for every later request. The next call opens a new one.
 
+// Proxies in front of the kernel's Unix socket.
+#![cfg(unix)]
+
 mod common;
 
 use std::sync::{

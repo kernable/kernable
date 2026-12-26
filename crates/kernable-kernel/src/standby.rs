@@ -2066,13 +2066,11 @@ async fn serve(standby: Arc<Standby>, stop: oneshot::Receiver<()>) -> Result<(),
         let _ = stop.await;
     };
     match transport::unix_path(&listen) {
+        #[cfg(not(unix))]
+        Some(path) => Err(crate::no_unix_sockets(path))?,
+        #[cfg(unix)]
         Some(path) => {
-            use std::os::unix::fs::FileTypeExt;
-            if std::fs::metadata(path).is_ok_and(|m| m.file_type().is_socket()) {
-                std::fs::remove_file(path)?;
-            }
-            let listener = tokio::net::UnixListener::bind(path)?;
-            crate::socket_mode(path)?;
+            let listener = crate::bind_unix(path)?;
             crate::clear_handed_over(path);
             let incoming = tokio_stream::wrappers::UnixListenerStream::new(listener);
             router

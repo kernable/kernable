@@ -1283,6 +1283,8 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
+    // `cat` and a shell script stand in for the unwrapping tool.
+    #[cfg(unix)]
     #[test]
     fn a_key_command_unwraps_key_files_and_its_failures_are_named() {
         let dir = std::env::temp_dir().join(format!("kn-keycmd-{}", std::process::id()));

@@ -165,7 +165,7 @@ pub async fn start_wrapped(
     let mut config = Config {
         roots: vec![id(&root())],
         store: store.clone(),
-        listen: format!("unix:{}", dir.join("k.sock").display()),
+        listen: listen_at(&dir, "k.sock"),
         kernel_key: dir.join("kernel.key"),
         lease_ttl_ms: 2_000,
         checkpoint_interval_ms: 50,
@@ -252,6 +252,29 @@ pub async fn get(addr: &str, path: &str) -> String {
     response
 }
 
+/// The address a test kernel listens on as `name` (`k.sock`) in `dir`: that Unix socket where
+/// there are, elsewhere a free port on 127.0.0.1, the same port for the same path all along.
+pub fn listen_at(dir: &Path, name: impl AsRef<str>) -> String {
+    let path = dir.join(name.as_ref());
+    if cfg!(unix) {
+        return format!("unix:{}", path.display());
+    }
+    static PORTS: std::sync::Mutex<Option<std::collections::HashMap<std::path::PathBuf, u16>>> =
+        std::sync::Mutex::new(None);
+    let mut ports = PORTS.lock().unwrap();
+    let port = *ports
+        .get_or_insert_with(Default::default)
+        .entry(path)
+        .or_insert_with(|| {
+            std::net::TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port()
+        });
+    format!("127.0.0.1:{port}")
+}
+
 /// The store of a test kernel: SQLite in its directory.
 pub fn store_url(dir: &std::path::Path) -> String {
     format!("sqlite:{}", dir.join("k.db").display())
@@ -262,7 +285,10 @@ pub fn store_url(dir: &std::path::Path) -> String {
 pub async fn wait_for(addr: &str) {
     for _ in 0..1_000 {
         let up = match transport::unix_path(addr) {
+            #[cfg(unix)]
             Some(path) => tokio::net::UnixStream::connect(path).await.is_ok(),
+            #[cfg(not(unix))]
+            Some(path) => panic!("unix:{path}: no Unix sockets here"),
             None => tokio::net::TcpStream::connect(addr).await.is_ok(),
         };
         if up {

@@ -4,6 +4,9 @@
 //! witness the primary serves alone until its standby caught up, and hands its role over to it
 //! on a switchover.
 
+// Gates on Unix sockets between primary and standby.
+#![cfg(unix)]
+
 mod common;
 
 use std::{path::Path, sync::Arc, time::Duration};
@@ -39,7 +42,7 @@ fn config(dir: &Path, name: &str, kernel_seed: u8) -> Config {
     Config {
         roots: vec![id(&root())],
         store,
-        listen: format!("unix:{}", dir.join(format!("{name}.sock")).display()),
+        listen: common::listen_at(dir, format!("{name}.sock")),
         kernel_key,
         lease_ttl_ms: 2_000,
         checkpoint_interval_ms: 50,
@@ -949,9 +952,9 @@ async fn a_primary_without_a_witness_serves_alone_until_its_standby_caught_up() 
     let (_, path) = kernable_store::backend(&standby_config.store);
     std::fs::remove_file(format!("{path}.in-sync")).unwrap();
     let mut alone = standby_config.clone();
-    alone.listen = format!("unix:{}", dir.0.join("standby-2.sock").display());
+    alone.listen = common::listen_at(&dir.0, "standby-2.sock");
     if let Some(follow) = alone.replication.follow.as_mut() {
-        follow.primary = format!("unix:{}", dir.0.join("nowhere.sock").display());
+        follow.primary = common::listen_at(&dir.0, "nowhere.sock");
     }
     // Shut down in the background, the first runtime lets go of the stores a moment later.
     let mut waiting = tokio::spawn(standby::run(alone.clone()));
@@ -1064,7 +1067,7 @@ async fn a_switchover_without_a_witness_hands_the_role_to_the_standby() {
     // handover were never told (no standby acknowledged them): its log may differ, and it
     // then moves its stores aside and takes an image, as a pair's old primary does.
     let mut back = primary_config.clone();
-    back.listen = format!("unix:{}", dir.0.join("primary-2.sock").display());
+    back.listen = common::listen_at(&dir.0, "primary-2.sock");
     back.replication.sync = false;
     back.replication.follow = Some(Follow {
         primary: standby_config.listen.clone(),

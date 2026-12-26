@@ -1,6 +1,9 @@
 //! `kernable node`: it runs the kernel from `project.toml`, starts it again when it dies
 //! or the file changes, and stops it with itself.
 
+// `kernable node` runs services in Podman: Linux and macOS.
+#![cfg(unix)]
+
 mod common;
 
 use std::{

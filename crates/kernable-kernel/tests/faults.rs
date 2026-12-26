@@ -3,10 +3,9 @@
 
 mod common;
 
-use std::{
-    process::{Command as Process, Stdio},
-    time::{Duration, Instant},
-};
+#[cfg(unix)]
+use std::process::{Command as Process, Stdio};
+use std::time::{Duration, Instant};
 
 use common::*;
 use kernable_core::proto::command_result::Outcome;
@@ -153,6 +152,8 @@ async fn a_result_under_a_wrong_lease_never_commits() {
 /// SIGTERM: the kernel lets running commands finish for `drain_timeout_ms`, then exits cleanly
 /// and writes a final checkpoint. A command still in flight stays pending and runs right after
 /// a restart, not only after its 60 s lease expires.
+// SIGTERM: Unix only (Windows stops a kernel with Ctrl+C or Ctrl+Break).
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn sigterm_checkpoints_and_in_flight_commands_run_right_after_a_restart() {
     let dir = std::env::temp_dir().join(format!("kn-sigterm-{}", std::process::id()));

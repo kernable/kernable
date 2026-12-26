@@ -596,6 +596,8 @@ async fn keys_child() {
     drop(Kernable::new(Options::new(std::path::PathBuf::from(key))).unwrap());
 }
 
+// File modes: Unix only.
+#[cfg(unix)]
 #[test]
 fn a_key_file_others_can_read_is_warned_about() {
     use std::os::unix::fs::PermissionsExt;
