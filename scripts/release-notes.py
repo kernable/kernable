@@ -26,9 +26,9 @@ INTERNAL = [
 ]
 # Never decides where a commit goes (it comes along with changes elsewhere).
 NEUTRAL = ["README.md", "CONTRIBUTING.md", "LICENSE", "*/README.md", ".gitignore", "rust-toolchain.toml"]
-SHIPPED = ["scripts/install.sh"]  # under scripts/, but every user runs it
+SHIPPED = ["scripts/install.sh", "scripts/install.ps1"]  # under scripts/, but every user runs it
 AREAS = [
-    ("Kernel", ["crates/*", "proto/*", "scripts/install.sh"]),
+    ("Kernel", ["crates/*", "proto/*", "scripts/install.sh", "scripts/install.ps1"]),
     ("SDKs and kits", ["sdks/*", "kits/*"]),
     ("Documentation", ["docs/*"]),
 ]
@@ -93,7 +93,8 @@ def main() -> None:
         else "The protocol is unchanged: SDKs and kernels of the release before work with this one.",
         "Before 1.0 the stored formats stay version 1: nothing to migrate.",
         "",
-        "Install: `curl -fsSL https://kernable.com/install.sh | sh` · SDKs: `npm install @kernable/sdk`, "
+        "Install: `curl -fsSL https://kernable.com/install.sh | sh` (macOS, Linux), "
+        "`irm https://kernable.com/install.ps1 | iex` (Windows, PowerShell) · SDKs: `npm install @kernable/sdk`, "
         f"`pip install kernable-sdk`, `cargo add kernable-sdk`, `go get github.com/kernable/kernable/sdks/go@v{a.version}`",
     ]
     if a.sums:

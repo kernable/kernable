@@ -93,6 +93,31 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo build --workspace --bin kernable
+      # install.ps1 as a user runs it, against a download laid out as the release's, served here.
+      - name: install.ps1
+        run: |
+          v=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          n=kernable-$v-x86_64-pc-windows-msvc
+          d=$RUNNER_TEMP/download
+          mkdir -p "$d/$v/$n" && cp target/debug/kernable.exe README.md LICENSE "$d/$v/$n/"
+          (cd "$d/$v" && 7z a -tzip -bso0 -bsp0 "$n.zip" "$n" && sha256sum "$n.zip" > SHA256SUMS && rm -rf "$n")
+          echo "$v" > "$d/latest"
+          python -m http.server 8765 --bind 127.0.0.1 --directory "$d" >/dev/null 2>&1 &
+          server=$!
+          sleep 2
+          bin=$(cygpath -w "$RUNNER_TEMP/kbin")
+          for run in 1 2; do  # twice: the second finds it on PATH and replaces the binary
+            KERNABLE_DOWNLOAD=http://127.0.0.1:8765 KERNABLE_INSTALL="$bin" \
+              powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install.ps1
+          done
+          "$RUNNER_TEMP/kbin/kernable.exe" --version | grep -q "$v"
+          path=$(powershell -NoProfile -Command "[Environment]::GetEnvironmentVariable('Path','User')")
+          [ "$(printf '%s' "$path" | tr ';' '\n' | grep -cxF "$bin")" = 1 ]
+          # A changed archive is refused.
+          (cd "$d/$v" && printf '0%.0s' $(seq 64) > x && echo "$(cat x)  $n.zip" > SHA256SUMS && rm x)
+          ! KERNABLE_DOWNLOAD=http://127.0.0.1:8765 KERNABLE_INSTALL="$bin" \
+              powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install.ps1
+          kill $server
       - run: cargo test --workspace --lib --no-fail-fast
       - run: cargo test --no-fail-fast -p kernable-core -p kernable-store -p kernable-kernel -p kernable-sdk -p kernable-kit --tests
         env:

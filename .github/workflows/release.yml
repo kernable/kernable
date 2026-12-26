@@ -8,7 +8,7 @@ name: Release
 # tag sdks/go/v<version>, fetched once by the Go module proxy), the GitHub release
 # with build provenance for each archive, the downloads and the documentation on kernable.com
 # (an SSH key that can only rsync into download/ and docs/). Last, the release is checked as a
-# user gets it, on Linux and macOS. Each part that is already done is skipped, so a failed run
+# user gets it, on Linux, macOS and Windows. Each part that is already done is skipped, so a failed run
 # can run again. See RELEASING.md.
 
 on:
@@ -59,6 +59,12 @@ jobs:
           # Both Linux targets with cargo zigbuild, against glibc 2.31 (Debian 11, Ubuntu 20.04).
           - os: ubuntu-24.04
             targets: x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
+          # Windows for development and single instances: x64 (Arm runs it emulated).
+          - os: windows-2025
+            targets: x86_64-pc-windows-msvc
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install  # the toolchain pinned in rust-toolchain.toml
@@ -71,7 +77,9 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: binaries-${{ runner.os }}
-          path: dist/${{ needs.version.outputs.version }}/kernable-*.tar.gz
+          path: |
+            dist/${{ needs.version.outputs.version }}/kernable-*.tar.gz
+            dist/${{ needs.version.outputs.version }}/kernable-*.zip
           if-no-files-found: error
 
   assemble:
@@ -90,9 +98,9 @@ jobs:
       - run: |
           v=${{ needs.version.outputs.version }}
           [ "$GITHUB_EVENT_NAME" != push ] || git fetch -q --force origin "refs/tags/v$v:refs/tags/v$v"
-          set -- release/kernable-*.tar.gz
-          [ $# = 4 ] || { echo "not 4 archives: $*"; exit 1; }
-          (cd release && sha256sum kernable-*.tar.gz > SHA256SUMS && cat SHA256SUMS)
+          set -- release/kernable-*.tar.gz release/kernable-*.zip
+          [ $# = 5 ] || { echo "not 5 archives: $*"; exit 1; }
+          (cd release && sha256sum kernable-*.tar.gz kernable-*.zip > SHA256SUMS && cat SHA256SUMS)
           # The tag's message, when it says more than its subject, starts the notes.
           summary=$(git tag -l --format='%(contents:body)' "v$v")
           scripts/release-notes.py "$v" --sums release/SHA256SUMS --summary "$summary" > release/NOTES.md
@@ -253,14 +261,16 @@ jobs:
       # built by this workflow from this tag.
       - uses: actions/attest-build-provenance@v4
         with:
-          subject-path: release/kernable-*.tar.gz
+          subject-path: |
+            release/kernable-*.tar.gz
+            release/kernable-*.zip
       - run: |
           if gh release view "v$V" >/dev/null 2>&1; then
-            gh release upload "v$V" --clobber release/kernable-*.tar.gz release/SHA256SUMS
+            gh release upload "v$V" --clobber release/kernable-*.tar.gz release/kernable-*.zip release/SHA256SUMS
             gh release edit "v$V" --notes-file release/NOTES.md
           else
             gh release create "v$V" --verify-tag --latest --title "kernable $V" \
-              --notes-file release/NOTES.md release/kernable-*.tar.gz release/SHA256SUMS
+              --notes-file release/NOTES.md release/kernable-*.tar.gz release/kernable-*.zip release/SHA256SUMS
           fi
       - name: The downloads on kernable.com
         env:
@@ -271,12 +281,12 @@ jobs:
           printf '%s\n' "$SITE_SSH_KEY" > ~/.ssh/site && chmod 600 ~/.ssh/site
           printf '%s\n' "$SITE_KNOWN_HOSTS" > ~/.ssh/known_hosts
           ssh="ssh -i $HOME/.ssh/site -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes"
-          mkdir -p "up/$V" && cp release/kernable-*.tar.gz release/SHA256SUMS "up/$V/"
+          mkdir -p "up/$V" && cp release/kernable-*.tar.gz release/kernable-*.zip release/SHA256SUMS "up/$V/"
           rsync -rt --chmod=D755,F644 -e "$ssh" "up/$V" release@kernable.com:download/
           # Checked as served before it becomes the latest.
           curl -fsSL "https://kernable.com/download/$V/SHA256SUMS" | cmp - release/SHA256SUMS
-          cp scripts/install.sh up/install.sh && printf '%s\n' "$V" > up/latest
-          rsync -t --chmod=F644 -e "$ssh" up/install.sh up/latest release@kernable.com:download/
+          cp scripts/install.sh scripts/install.ps1 up/ && printf '%s\n' "$V" > up/latest
+          rsync -t --chmod=F644 -e "$ssh" up/install.sh up/install.ps1 up/latest release@kernable.com:download/
           [ "$(curl -fsSL https://kernable.com/download/latest)" = "$V" ]
           rm -f ~/.ssh/site
 
@@ -314,7 +324,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    defaults:
+      run:
+        shell: bash
     env:
       GH_TOKEN: ${{ github.token }}
     steps:

@@ -15,6 +15,7 @@ need tar
 case "$(uname -s)" in
   Darwin) os=apple-darwin ;;
   Linux) os=unknown-linux-gnu ;;
+  MINGW* | MSYS* | CYGWIN*) fail "on Windows, in PowerShell: irm https://kernable.com/install.ps1 | iex" ;;
   *) fail "no release for $(uname -s): build it from the source (cargo build --release -p kernable-kernel)" ;;
 esac
 case "$(uname -m)" in
