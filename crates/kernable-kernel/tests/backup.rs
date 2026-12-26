@@ -129,6 +129,8 @@ async fn a_backup_restores_the_same_store_and_continues_after_a_restart() {
     backed_up(&env, &to).await;
     running.abort();
     assert_eq!(reach(&to).1, 1, "one generation");
+    // What the backup holds: the kernel may sign another checkpoint after it stopped.
+    let backed = reach(&to).0;
 
     let restored = stores(&env, "restored");
     let t = target::open(&to, None).unwrap();
@@ -140,7 +142,7 @@ async fn a_backup_restores_the_same_store_and_continues_after_a_restart() {
         &[id(&key(3))],
     )
     .unwrap();
-    assert_eq!(done.record, env.kernel_head());
+    assert_eq!(done.record, backed, "to the end of the backup");
     let source = kernable_store::open_read_only(&env.store).unwrap();
     assert_eq!(
         restored.store.read_all(0, 1_000).unwrap(),
