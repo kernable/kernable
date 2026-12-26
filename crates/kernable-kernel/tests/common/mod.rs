@@ -253,10 +253,11 @@ pub async fn get(addr: &str, path: &str) -> String {
 }
 
 /// The address a test kernel listens on as `name` (`k.sock`) in `dir`: that Unix socket where
-/// there are, elsewhere a free port on 127.0.0.1, the same port for the same path all along.
+/// there are, elsewhere (or with `KERNABLE_TEST_TCP` set) a free port on 127.0.0.1, the same
+/// port for the same path all along.
 pub fn listen_at(dir: &Path, name: impl AsRef<str>) -> String {
     let path = dir.join(name.as_ref());
-    if cfg!(unix) {
+    if cfg!(unix) && std::env::var_os("KERNABLE_TEST_TCP").is_none() {
         return format!("unix:{}", path.display());
     }
     static PORTS: std::sync::Mutex<Option<std::collections::HashMap<std::path::PathBuf, u16>>> =

@@ -290,6 +290,8 @@ async fn a_running_kernel_keeps_its_instance_key() {
     assert!(own.checkpoints >= 2);
 }
 
+// SIGHUP: Unix only (elsewhere the keys are read at start).
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn sighup_keeps_the_instance_key_and_refuses_another_one() {
     use std::process::{Command as Process, Stdio};

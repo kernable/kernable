@@ -100,11 +100,14 @@ impl TestKernel {
         grant.extend(["data_read=shop.*", "data_write=shop.*", "cache=shop.*"]);
         kernable(&grant);
         let store = format!("sqlite:{}", dir.join("k.db").display());
-        // A Unix socket where there are; elsewhere a port on 127.0.0.1.
-        let url = if cfg!(unix) {
-            format!("unix:{}", dir.join("kernable.sock").display())
+        // A Unix socket where there are; elsewhere (or with `KERNABLE_TEST_TCP` set) a port on
+        // 127.0.0.1, which the kernel listens on as plain `host:port`.
+        let (url, listen) = if cfg!(unix) && std::env::var_os("KERNABLE_TEST_TCP").is_none() {
+            let socket = format!("unix:{}", dir.join("kernable.sock").display());
+            (socket.clone(), socket)
         } else {
-            format!("http://127.0.0.1:{}", free_port())
+            let addr = format!("127.0.0.1:{}", free_port());
+            (format!("http://{addr}"), addr)
         };
         let mut flags: Vec<String> = [
             "--root",
@@ -116,7 +119,7 @@ impl TestKernel {
             "--instance-key",
             "kernel.key",
             "--listen",
-            &url,
+            &listen,
         ]
         .iter()
         .map(|s| (*s).to_owned())
@@ -149,9 +152,15 @@ impl TestKernel {
             .strip_prefix("https://")
             .or_else(|| self.url.strip_prefix("http://"))
             .map(str::to_owned);
-        for _ in 0..250 {
+        // Up to 30 s; a refused connect on Windows takes ~2 s unless bounded.
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
             let up = match &tcp {
-                Some(addr) => std::net::TcpStream::connect(addr).is_ok(),
+                Some(addr) => std::net::TcpStream::connect_timeout(
+                    &addr.parse().unwrap(),
+                    Duration::from_millis(200),
+                )
+                .is_ok(),
                 #[cfg(unix)]
                 None => std::os::unix::net::UnixStream::connect(&socket).is_ok(),
                 #[cfg(not(unix))]
