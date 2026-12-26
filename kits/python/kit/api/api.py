@@ -19,6 +19,7 @@ from joserfc.jwk import KeySet
 from kernable import Kernable, Outcome, Rejected, RequestContext
 from kernable.messages import from_wire
 from webauthn import generate_authentication_options, generate_registration_options, options_to_json
+from webauthn.helpers.cose import COSEAlgorithmIdentifier
 from webauthn.helpers.structs import AuthenticatorSelectionCriteria, ResidentKeyRequirement, UserVerificationRequirement
 
 from ..account.commands import (AddPasskey, ChangePassword, ConfirmEmailChange, ConfirmTotp, EndSession, LinkProvider,
@@ -37,6 +38,9 @@ from ..tenancy.queries import GetSignUpPolicy
 from ..shared.secrets import (trim_space, check_password, email_domain, equal_secrets, parse_invitation_token, parse_token, random_secret, token, totp_secret,
                               valid_password)
 from .tokens import Claims, SigningKeys, check_access_token, issue_access_token
+
+# The passkey algorithms a registration offers, in the order every kit offers them.
+PUB_KEY_ALGS = [COSEAlgorithmIdentifier.EDDSA, COSEAlgorithmIdentifier.ECDSA_SHA_256, COSEAlgorithmIdentifier.RSASSA_PKCS1_v1_5_SHA_256]
 
 
 def _b64(raw: bytes) -> str:
@@ -325,7 +329,8 @@ class KitApi:
             rp_id=PASSKEYS.rp_id, rp_name=PASSKEYS.rp_name, user_name=user_name, user_display_name=user_name, user_id=claims.sub.encode(),
             authenticator_selection=AuthenticatorSelectionCriteria(resident_key=ResidentKeyRequirement.REQUIRED,
                                                                    user_verification=UserVerificationRequirement.REQUIRED),
-            timeout=CHALLENGE_SECONDS * 1000)
+            # Named, as every kit offers them (Ed25519, P-256, RSA): webauthn's defaults grow between releases.
+            supported_pub_key_algs=PUB_KEY_ALGS, timeout=CHALLENGE_SECONDS * 1000)
         self._keep(f"challenge:{_b64(options.challenge)}", "1")
         return json.loads(options_to_json(options))
 
