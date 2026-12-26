@@ -984,7 +984,7 @@ async fn partitions_ask_each_other_through_a_relay() {
     // The relay (p2's pusher may push, the node key may read), and p2's pusher (key 90).
     let dir = std::env::temp_dir().join(format!("kn-rl-relay-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let relay_addr = format!("unix:{}", dir.join("relay.sock").display());
+    let relay_addr = common::listen_at(&dir, "relay.sock");
     let config = relay::RelayConfig {
         listen: relay_addr.clone(),
         dir: dir.join("copies"),

@@ -36,6 +36,8 @@ mod http;
 mod index;
 pub mod instance;
 mod listeners;
+// The managed node, a part of `kernable node`.
+#[cfg(unix)]
 pub mod managed;
 mod memberships;
 mod metrics;
@@ -55,6 +57,8 @@ mod replication;
 pub mod seal;
 pub use replication::{MAX_MESSAGE_BYTES, refuse_if_handed_over, switchover_keeper};
 pub mod standby;
+// `kernable node` runs services in Podman containers with seccomp profiles: Linux and macOS.
+#[cfg(unix)]
 pub mod supervisor;
 mod timers;
 mod trend;
@@ -1647,13 +1651,55 @@ pub(crate) fn note_handed_over(listen: &str) {
 }
 
 /// Takes [`handed_over_note`] away before serving on `path` again.
+#[cfg(unix)]
 pub(crate) fn clear_handed_over(path: &str) {
     let _ = std::fs::remove_file(handed_over_note(path));
 }
 
+/// A socket its owner and group connect to (0660). Without Unix sockets: nothing to set.
 pub fn socket_mode(path: &str) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o660))
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o660))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(())
+    }
+}
+
+/// Binds a Unix socket at `path` for its owner and group ([`socket_mode`]), replacing a stale
+/// socket from a previous run, but never any other file.
+#[cfg(unix)]
+pub(crate) fn bind_unix(path: &str) -> std::io::Result<tokio::net::UnixListener> {
+    use std::os::unix::fs::FileTypeExt;
+    if std::fs::metadata(path).is_ok_and(|m| m.file_type().is_socket()) {
+        std::fs::remove_file(path)?;
+    }
+    let listener = tokio::net::UnixListener::bind(path)?;
+    socket_mode(path)?;
+    Ok(listener)
+}
+
+/// A `unix:` address to listen on, on a system without Unix sockets.
+#[cfg(not(unix))]
+pub(crate) fn no_unix_sockets(path: &str) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        format!("unix:{path}: Unix sockets are not on this system: listen on host:port"),
+    )
+}
+
+/// Syncs the directory `dir`, so a file created or renamed in it is found after a power loss.
+/// Windows opens no directory as a file and keeps its entries with the file's own sync.
+pub(crate) fn sync_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    std::fs::File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
 }
 
 /// Whether the TCP address `host:port` only accepts connections from this machine.
@@ -1898,14 +1944,11 @@ pub async fn serve(kernel: Arc<Kernel>) -> Result<(), BoxError> {
 
     let server = async {
         match transport::unix_path(&listen) {
+            #[cfg(not(unix))]
+            Some(path) => Err(no_unix_sockets(path))?,
+            #[cfg(unix)]
             Some(path) => {
-                use std::os::unix::fs::FileTypeExt;
-                // Replace a stale socket from a previous run, but never any other file.
-                if std::fs::metadata(path).is_ok_and(|m| m.file_type().is_socket()) {
-                    std::fs::remove_file(path)?;
-                }
-                let listener = tokio::net::UnixListener::bind(path)?;
-                socket_mode(path)?;
+                let listener = bind_unix(path)?;
                 clear_handed_over(path);
                 let incoming = connections::limited(Arc::clone(&kernel), listener);
                 router.serve_with_incoming(incoming).await?;
@@ -4895,6 +4938,7 @@ mod tests {
         assert!(vault.streams_of("t1", "alice").unwrap().is_empty());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_kernel_socket_lets_its_owner_and_group_connect() {
         use std::os::unix::fs::PermissionsExt;

@@ -744,12 +744,14 @@ impl Store for SqliteStore {
         // Every row changed so far counts as a write the flush must cover.
         let changes = self.conn().total_changes();
         self.syncer.wrote_up_to(changes);
-        self.syncer.sync(|| match std::fs::File::open(wal) {
-            Ok(file) => file.sync_data(),
-            // No WAL: nothing written since SQLite copied it into the synced database.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e),
-        })
+        // Opened for writing: Windows flushes a file only through a handle that may write it.
+        self.syncer
+            .sync(|| match std::fs::OpenOptions::new().write(true).open(wal) {
+                Ok(file) => file.sync_data(),
+                // No WAL: nothing written since SQLite copied it into the synced database.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(e),
+            })
     }
 
     fn command_ids(&self) -> Result<Vec<String>> {

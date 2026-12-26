@@ -30,7 +30,7 @@ fn store(dir: &Path, name: &str) -> String {
 }
 
 fn sock(dir: &Path, name: &str) -> String {
-    format!("unix:{}", dir.join(format!("{name}.sock")).display())
+    common::listen_at(dir, format!("{name}.sock"))
 }
 
 fn args(dir: &Path, name: &str) -> Vec<String> {

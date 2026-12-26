@@ -29,3 +29,6 @@ docs/examples/**/go/bin/
 
 # The Linux release build (cargo zigbuild), its own target directory.
 /target-linux/
+
+# The Windows cross-check (make check-windows), its own target directory.
+/target-windows/

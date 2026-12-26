@@ -3,8 +3,12 @@
 
 use std::path::PathBuf;
 
+#[cfg(unix)]
 use hyper_util::rt::TokioIo;
-use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint, Error, Identity, Uri};
+#[cfg(unix)]
+use tonic::transport::Uri;
+use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint, Error, Identity};
+#[cfg(unix)]
 use tower::service_fn;
 
 /// PEM files for mutual TLS: the CA that signed the kernel's certificate, and this
