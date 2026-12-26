@@ -7,6 +7,7 @@
 use ciborium::Value as Cbor;
 use data_encoding::BASE64URL_NOPAD;
 use p256::ecdsa::{DerSignature, signature::Verifier};
+use rsa::signature::Verifier as _;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -112,9 +113,10 @@ fn public_key(cose: &[u8]) -> Result<PublicKey, String> {
     if is(1, 3) && is(3, -257) {
         let n = bytes(-1).ok_or("an RSA modulus")?;
         let e = bytes(-2).ok_or("an RSA exponent")?;
-        let key = rsa::RsaPublicKey::new(
-            rsa::BigUint::from_bytes_be(&n),
-            rsa::BigUint::from_bytes_be(&e),
+        // Public values: variable-time decoding gives nothing away.
+        let key = rsa::PublicKey::new(
+            rsa::BoxedUint::from_be_slice_vartime(&n),
+            rsa::BoxedUint::from_be_slice_vartime(&e),
         )
         .map_err(|e| format!("RSA key: {e}"))?;
         return Ok(PublicKey::Rs256(rsa::pkcs1v15::VerifyingKey::new(key)));
@@ -213,6 +215,7 @@ pub fn verify_authentication(
 mod tests {
     use super::*;
     use ciborium::Value as Cbor;
+    use rsa::Generate;
     use rsa::signature::{SignatureEncoding, Signer};
     use serde_json::json;
 
@@ -304,9 +307,14 @@ mod tests {
 
     #[test]
     fn an_rs256_passkey_registers_and_signs_in() {
-        let key = rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 1024).unwrap();
-        let public = rsa::traits::PublicKeyParts::n(&key).to_bytes_be();
-        let exponent = rsa::traits::PublicKeyParts::e(&key).to_bytes_be();
+        let key = rsa::PrivateKey::generate();
+        let public = rsa::traits::PublicKeyParts::n(&key)
+            .as_ref()
+            .to_be_bytes_trimmed_vartime()
+            .into_vec();
+        let exponent = rsa::traits::PublicKeyParts::e(&key)
+            .to_be_bytes_trimmed_vartime()
+            .into_vec();
         let cose = Cbor::Map(vec![
             (int(1), int(3)),
             (int(3), int(-257)),

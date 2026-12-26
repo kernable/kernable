@@ -58,3 +58,6 @@ updates:
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
+      # The stubs' generator stays exactly at pyproject.toml's grpcio floor (check_grpc_floor.py):
+      # both move together, on purpose.
+      - dependency-name: grpcio-tools
