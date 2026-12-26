@@ -381,6 +381,8 @@ async fn a_stream_that_stalls_its_handshake_ends() {
     assert_eq!(refused(&metrics, "handshake_timeout").await, 2);
 }
 
+// Counted on the kernel's Unix socket.
+#[cfg(unix)]
 #[tokio::test]
 async fn connections_beyond_the_limit_are_closed() {
     let (env, metrics) = start_limited(

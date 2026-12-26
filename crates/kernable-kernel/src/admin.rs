@@ -23,12 +23,12 @@
 use std::{collections::HashMap, sync::Arc};
 
 use serde_json::json;
+#[cfg(unix)]
 use tokio::{io::AsyncWriteExt, net::UnixListener, sync::Semaphore};
 
-use crate::{
-    BoxError, Kernel,
-    http::{CONNECTIONS, READ_TIMEOUT, read_head, reply},
-};
+#[cfg(unix)]
+use crate::http::{CONNECTIONS, READ_TIMEOUT, read_head};
+use crate::{BoxError, Kernel, http::reply};
 
 /// Binds `path` (replacing a stale socket, never another file; making its directory if
 /// missing), owner only, and serves it until the listener fails.
@@ -51,6 +51,17 @@ pub(crate) async fn serve_with(
     serve_on(path, |_| {}, respond).await
 }
 
+/// The socket is a Unix socket: on other systems `--admin-socket` refuses to start.
+#[cfg(not(unix))]
+async fn serve_on(
+    path: &str,
+    _limited: impl Fn(&'static str) + Send + Sync + 'static,
+    _respond: impl Fn(&[u8]) -> Vec<u8> + Send + Sync + 'static,
+) -> Result<(), BoxError> {
+    Err(format!("--admin-socket {path}: a Unix socket, not on this system (leave it empty)").into())
+}
+
+#[cfg(unix)]
 async fn serve_on(
     path: &str,
     limited: impl Fn(&'static str) + Send + Sync + 'static,
@@ -103,6 +114,7 @@ async fn serve_on(
     }
 }
 
+#[cfg(unix)]
 fn bind(path: &str) -> std::io::Result<UnixListener> {
     use std::os::unix::fs::{FileTypeExt, PermissionsExt};
     let file = std::path::Path::new(path);
@@ -197,6 +209,17 @@ pub(crate) fn respond(kernel: &Kernel, request: &[u8]) -> Vec<u8> {
 /// held where the system tells no current figure), what its stores take on disk. Nothing of the
 /// machine around it.
 pub(crate) fn process(kernel: &crate::Kernel) -> serde_json::Value {
+    let (cpu_ms, rss) = usage();
+    serde_json::json!({
+        "cpu_ms": cpu_ms,
+        "rss_bytes": rss,
+        "store_bytes": crate::usage::now(kernel).store_bytes,
+    })
+}
+
+/// CPU time used (ms) and memory held (bytes), where the system tells them.
+#[cfg(unix)]
+fn usage() -> (Option<i64>, Option<u64>) {
     let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
     // SAFETY: RUSAGE_SELF and a rusage the call fills.
     let ok = unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) } == 0;
@@ -220,13 +243,15 @@ pub(crate) fn process(kernel: &crate::Kernel) -> serde_json::Value {
                 }
             })
         });
-    serde_json::json!({
-        "cpu_ms": cpu_ms,
-        "rss_bytes": rss,
-        "store_bytes": crate::usage::now(kernel).store_bytes,
-    })
+    (cpu_ms, rss)
 }
 
+#[cfg(not(unix))]
+fn usage() -> (Option<i64>, Option<u64>) {
+    (None, None)
+}
+
+#[cfg(unix)]
 fn page_size() -> u64 {
     // SAFETY: sysconf with a valid name.
     let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };

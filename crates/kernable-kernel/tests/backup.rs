@@ -281,11 +281,33 @@ async fn a_restore_to_the_end_continues_the_generation_with_the_new_kernel_key()
     spawn_worker(&new).await;
     let running = tokio::spawn(backup::run(follower(&new, &to)));
     place(&new, 5, 10).await;
-    let head = head_of(&store);
-    until("the backup reaches the new kernel's head", || {
-        reach(&to).0 >= head
-    })
-    .await;
+    // Until the backup holds a checkpoint of the new kernel's own: on a loaded machine the
+    // backup can reach the last event before that checkpoint is written.
+    let mut probes = 0;
+    let head = loop {
+        let head = head_of(&store);
+        until("the backup reaches the new kernel's head", || {
+            reach(&to).0 >= head
+        })
+        .await;
+        let probe = backup::restore(
+            target::open(&to, None).unwrap().as_ref(),
+            &BackupKey::new(&[7; 32]),
+            &stores(&new, &format!("probe-{probes}")),
+            Until::End,
+            &[],
+        )
+        .unwrap();
+        if probe.kernel_keys.contains(&id(&key(13))) {
+            break head;
+        }
+        probes += 1;
+        assert!(
+            probes < 100,
+            "no checkpoint of the new kernel in the backup"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
     running.abort();
     let after = listing(&to);
     assert_eq!(after.len(), 1, "one generation: {after:?}");
@@ -1093,7 +1115,7 @@ async fn a_reader_restores_from_a_backup_through_the_signer() {
     std::fs::write(path("backup.key"), hex(&[7; 32])).unwrap();
     let mut config = (*env.kernel.config()).clone();
     config.store = format!("sqlite:{}", path("reader.db").display());
-    config.listen = format!("unix:{}", path("r.sock").display());
+    config.listen = common::listen_at(&dir, "r.sock");
     config.kernel_key = path("kernel.key");
     config.snapshots = format!("sqlite:{}", path("snapshots.db").display());
     config.data = format!("file:{}", path("data").display());

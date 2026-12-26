@@ -1166,11 +1166,7 @@ async fn run_kernel_on(
 /// stores) still ends it at once: that standby is back within moments.
 fn leave_on_sigterm() -> tokio::task::JoinHandle<()> {
     tokio::spawn(async {
-        use tokio::signal::unix::{SignalKind, signal};
-        let Ok(mut term) = signal(SignalKind::terminate()) else {
-            return;
-        };
-        if term.recv().await.is_some() {
+        if terminate().await.is_ok() {
             tracing::info!("stopping: telling the primary that this standby leaves");
             standby::leave().await;
             std::process::exit(0);
@@ -1178,21 +1174,50 @@ fn leave_on_sigterm() -> tokio::task::JoinHandle<()> {
     })
 }
 
-/// SIGINT, SIGTERM, or SIGUSR1 (let the stores go to a new kernel binary).
-async fn shutdown_signal() -> std::io::Result<&'static str> {
+/// SIGTERM. On Windows its counterparts: Ctrl+Break, the console closing, the system shutting
+/// down (Windows ends the process a few seconds after the last two).
+#[cfg(unix)]
+async fn terminate() -> std::io::Result<()> {
     use tokio::signal::unix::{SignalKind, signal};
-    let mut term = signal(SignalKind::terminate())?;
-    let mut usr1 = signal(SignalKind::user_defined1())?;
+    signal(SignalKind::terminate())?.recv().await;
+    Ok(())
+}
+
+#[cfg(windows)]
+async fn terminate() -> std::io::Result<()> {
+    use tokio::signal::windows::{ctrl_break, ctrl_close, ctrl_shutdown};
+    let (mut brk, mut close, mut shutdown) = (ctrl_break()?, ctrl_close()?, ctrl_shutdown()?);
+    tokio::select! {
+        _ = brk.recv() => {}
+        _ = close.recv() => {}
+        _ = shutdown.recv() => {}
+    }
+    Ok(())
+}
+
+/// SIGINT, SIGTERM, or SIGUSR1 (let the stores go to a new kernel binary; Unix only).
+async fn shutdown_signal() -> std::io::Result<&'static str> {
+    #[cfg(unix)]
+    let mut usr1 = {
+        use tokio::signal::unix::{SignalKind, signal};
+        signal(SignalKind::user_defined1())?
+    };
+    #[cfg(unix)]
+    let handoff = usr1.recv();
+    #[cfg(not(unix))]
+    let handoff = std::future::pending::<Option<()>>();
     tokio::select! {
         _ = tokio::signal::ctrl_c() => Ok("SIGINT"),
-        _ = term.recv() => Ok("SIGTERM"),
-        _ = usr1.recv() => Ok("SIGUSR1"),
+        r = terminate() => r.map(|()| "SIGTERM"),
+        _ = handoff => Ok("SIGUSR1"),
     }
 }
 
-/// SIGHUP.
+/// SIGHUP. Windows has none: there the kernel reads its keys at start only.
+#[cfg(unix)]
 struct Hangup(tokio::signal::unix::Signal);
 
+#[cfg(unix)]
 impl Hangup {
     fn new() -> std::io::Result<Self> {
         use tokio::signal::unix::{SignalKind, signal};
@@ -1201,6 +1226,20 @@ impl Hangup {
 
     async fn recv(&mut self) -> Option<()> {
         self.0.recv().await
+    }
+}
+
+#[cfg(not(unix))]
+struct Hangup;
+
+#[cfg(not(unix))]
+impl Hangup {
+    fn new() -> std::io::Result<Self> {
+        Ok(Hangup)
+    }
+
+    async fn recv(&mut self) -> Option<()> {
+        std::future::pending().await
     }
 }
 
@@ -1438,6 +1477,14 @@ fn flag_values<'a>(flags: &[&'a str], known: &[&str]) -> Result<HashMap<&'a str,
 /// `kernable expose <socket>=<host:port>...`: each Unix socket passes its connections on to its
 /// address, both ways, until stopped. A node runs it in an instance's pod, so that what reaches
 /// the socket from outside (the ingress) reaches a service's port in the pod's own network.
+#[cfg(not(unix))]
+async fn expose(_pairs: &[&str]) -> ExitCode {
+    eprintln!("error: `kernable expose` serves Unix sockets, for `kernable node`: Linux and macOS");
+    ExitCode::from(2)
+}
+
+/// `kernable expose` (see above).
+#[cfg(unix)]
 async fn expose(pairs: &[&str]) -> ExitCode {
     use std::os::unix::fs::FileTypeExt;
     for pair in pairs {
@@ -1492,6 +1539,13 @@ async fn expose(pairs: &[&str]) -> ExitCode {
 
 /// `kernable node join <url> <token> [<dir>] --root <root> [--ca <pem>]`: links the node in
 /// `dir` to a control point, the project's root pinned.
+#[cfg(not(unix))]
+fn node_join(_url: &str, _token: &str, _rest: &[&str]) -> Result<bool> {
+    Err("`kernable node` runs on Linux and macOS (on Windows: in WSL2)".into())
+}
+
+/// `kernable node join` (see above).
+#[cfg(unix)]
 fn node_join(url: &str, token: &str, rest: &[&str]) -> Result<bool> {
     let (mut dir, mut ca, mut roots) = (".", None, Vec::new());
     let mut it = rest.iter();
@@ -1527,7 +1581,14 @@ async fn run_node(project: &str) -> ExitCode {
         .with_env_filter(filter)
         .with_writer(std::io::stderr)
         .init();
-    match kernable_kernel::supervisor::run(Path::new(project)).await {
+    #[cfg(unix)]
+    let result = kernable_kernel::supervisor::run(Path::new(project)).await;
+    #[cfg(not(unix))]
+    let result: std::result::Result<(), String> = {
+        let _ = project;
+        Err("`kernable node` runs on Linux and macOS (on Windows: in WSL2)".into())
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("error: {e}");
@@ -2228,6 +2289,7 @@ fn restore(from: &str, flags: &[&str]) -> Result<ExitCode> {
         // Its owner only: it names the erased subjects.
         let mut options = fs::OpenOptions::new();
         options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         options
             .open(file)?
@@ -2917,6 +2979,7 @@ fn keys_vault(instance: &str, file: &str) -> Result<bool> {
     let vault = kernable_kernel::instance::vault_key(&seed);
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
+    #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     options
         .open(file)
@@ -2937,6 +3000,7 @@ fn write_key(name: &str) -> Result<String> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     // Readable by the owner only.
+    #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     options
         .open(format!("{name}.key"))?
@@ -3114,6 +3178,7 @@ fn boxed(e: BoxError) -> Box<dyn std::error::Error> {
 fn create_export(file: &str) -> Result<export::Writer<io::BufWriter<fs::File>>> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
+    #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let out = options.open(file).map_err(|e| format!("{file}: {e}"))?;
     Ok(export::Writer::new(io::BufWriter::new(out))?)
@@ -4103,6 +4168,16 @@ fn deployments_drop(args: &[&str]) -> Result<ExitCode> {
 }
 
 /// One HTTP request to a kernel's local socket (`--admin-socket`): the status and the body.
+#[cfg(not(unix))]
+fn local_request(socket: &str, _method: &str, _target: &str) -> Result<(u16, Vec<u8>)> {
+    Err(
+        format!("{socket}: the local socket (--admin-socket) is a Unix socket, not on this system")
+            .into(),
+    )
+}
+
+/// One HTTP request to a kernel's local socket (see above).
+#[cfg(unix)]
 fn local_request(socket: &str, method: &str, target: &str) -> Result<(u16, Vec<u8>)> {
     use std::io::Read;
     let mut conn = std::os::unix::net::UnixStream::connect(socket)

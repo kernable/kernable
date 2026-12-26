@@ -133,6 +133,11 @@ fn config_dir() -> Result<PathBuf, String> {
     if let Some(x) = std::env::var_os("XDG_CONFIG_HOME").filter(|x| !x.is_empty()) {
         return Ok(PathBuf::from(x).join("kernable"));
     }
+    // Windows: %APPDATA%\kernable, the user's roaming profile (owner only by its permissions).
+    #[cfg(windows)]
+    if let Some(x) = std::env::var_os("APPDATA").filter(|x| !x.is_empty()) {
+        return Ok(PathBuf::from(x).join("kernable"));
+    }
     let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
     Ok(PathBuf::from(home).join(".config").join("kernable"))
 }
@@ -153,17 +158,18 @@ fn load() -> Result<Option<Stored>, String> {
 }
 
 fn save(stored: &Stored) -> Result<(), String> {
-    use std::os::unix::fs::OpenOptionsExt;
     let dir = config_dir()?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let path = stored_path()?;
     let tmp = path.with_extension("json.tmp");
     let text = serde_json::to_string_pretty(stored).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_file(&tmp);
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    // Readable by the owner only; on other systems the directory's permissions apply.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut f = options
         .open(&tmp)
         .map_err(|e| format!("{}: {e}", tmp.display()))?;
     f.write_all(text.as_bytes())
@@ -474,6 +480,12 @@ fn text(v: &Value, field: &str) -> String {
     v[field].as_str().unwrap_or_default().to_owned()
 }
 
+#[cfg(windows)]
+fn hostname() -> String {
+    std::env::var("COMPUTERNAME").unwrap_or_else(|_| "this machine".into())
+}
+
+#[cfg(unix)]
 fn hostname() -> String {
     let mut buf = [0u8; 256];
     // SAFETY: the buffer is valid for its length; gethostname writes at most that.
@@ -487,6 +499,16 @@ fn hostname() -> String {
 }
 
 fn open_browser(url: &str) {
+    // Windows: the URL handler itself; `start` through cmd would split the URL at `&`.
+    if cfg!(windows) {
+        let _ = Command::new("rundll32")
+            .arg("url.dll,FileProtocolHandler")
+            .arg(url)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        return;
+    }
     let program = if cfg!(target_os = "macos") {
         "open"
     } else {
@@ -1582,6 +1604,7 @@ mod tests {
         assert!(!run(&["nonsense".to_owned()]).unwrap());
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_session_file_is_its_owners_only() {
         use std::os::unix::fs::PermissionsExt;

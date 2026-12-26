@@ -169,6 +169,8 @@ pub fn join(
         let key = kernable_core::signing::generate_key();
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
+        // Readable by the owner only; on other systems the directory\'s permissions apply.
+        #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         std::io::Write::write_all(
             &mut options.open(&key_path)?,
@@ -678,6 +680,17 @@ async fn report(
 }
 
 /// The kernel's `GET /api/role` on its local socket.
+#[cfg(not(unix))]
+async fn role(admin: &Path) -> Result<serde_json::Value, BoxError> {
+    Err(format!(
+        "{}: the local socket is a Unix socket, not on this system",
+        admin.display()
+    )
+    .into())
+}
+
+/// The kernel's `GET /api/role` on its local socket.
+#[cfg(unix)]
 async fn role(admin: &Path) -> Result<serde_json::Value, BoxError> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut stream = tokio::net::UnixStream::connect(admin).await?;

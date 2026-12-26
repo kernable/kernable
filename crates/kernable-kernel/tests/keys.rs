@@ -290,13 +290,15 @@ async fn a_running_kernel_keeps_its_instance_key() {
     assert!(own.checkpoints >= 2);
 }
 
+// SIGHUP: Unix only (elsewhere the keys are read at start).
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn sighup_keeps_the_instance_key_and_refuses_another_one() {
     use std::process::{Command as Process, Stdio};
     let dir = std::env::temp_dir().join(format!("kn-sighup-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("kernel.key"), hex(key(3).as_bytes())).unwrap();
-    let addr = format!("unix:{}", dir.join("k.sock").display());
+    let addr = common::listen_at(&dir, "k.sock");
     let store = store_url(&dir);
     let mut kernel = KillOnDrop::spawn(
         Process::new(env!("CARGO_BIN_EXE_kernable"))

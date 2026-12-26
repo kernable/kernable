@@ -39,7 +39,7 @@ fn config(dir: &Path, name: &str, kernel_seed: u8) -> Config {
     Config {
         roots: vec![id(&root())],
         store,
-        listen: format!("unix:{}", dir.join(format!("{name}.sock")).display()),
+        listen: common::listen_at(dir, format!("{name}.sock")),
         kernel_key,
         lease_ttl_ms: 2_000,
         checkpoint_interval_ms: 50,

@@ -25,6 +25,11 @@ struct Dir(PathBuf);
 
 impl Dir {
     fn new(name: &str) -> Self {
+        // Letters, digits and dashes only: Windows takes no `"` in a file name.
+        let name: String = name
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+            .collect();
         let path = std::env::temp_dir().join(format!(
             "kernable-replication-{name}-{}",
             std::process::id()

@@ -30,7 +30,7 @@ fn flags(dir: &Path, metrics: &str) -> Vec<String> {
         "--store",
         &store_url(dir),
         "--listen",
-        &format!("unix:{}", path("k.sock")),
+        &common::listen_at(dir, "k.sock"),
         "--instance-key",
         &path("kernel.key"),
         "--vault-store",
@@ -102,7 +102,7 @@ async fn a_second_kernel_on_the_same_stores_is_refused_and_the_first_serves_on()
     let dir = Dir::new("locks-second");
     let metrics = free_addr();
     let flags = flags(&dir.0, &metrics);
-    let addr = format!("unix:{}", dir.0.join("k.sock").display());
+    let addr = common::listen_at(&dir.0, "k.sock");
     let _first = spawn(&dir.0, &flags);
     wait_for(&addr).await;
     start_worker(addr.clone(), TestWorker::honest()).await;
@@ -123,7 +123,7 @@ async fn a_second_kernel_never_opens_the_vault_or_the_snapshots_of_a_running_one
     let dir = Dir::new("locks-vault");
     let metrics = free_addr();
     let flags = flags(&dir.0, &metrics);
-    let addr = format!("unix:{}", dir.0.join("k.sock").display());
+    let addr = common::listen_at(&dir.0, "k.sock");
     let _first = spawn(&dir.0, &flags);
     wait_for(&addr).await;
     start_worker(addr.clone(), TestWorker::honest()).await;
@@ -152,7 +152,7 @@ async fn the_vault_and_the_snapshots_have_locks_of_their_own() {
     let dir = Dir::new("locks-own");
     let metrics = free_addr();
     let flags = flags(&dir.0, &metrics);
-    let addr = format!("unix:{}", dir.0.join("k.sock").display());
+    let addr = common::listen_at(&dir.0, "k.sock");
     let _first = spawn(&dir.0, &flags);
     wait_for(&addr).await;
     start_worker(addr.clone(), TestWorker::honest()).await;
@@ -164,7 +164,7 @@ async fn the_vault_and_the_snapshots_have_locks_of_their_own() {
     // Another event store and socket, the same snapshots (and vault): refused at the snapshots.
     let path = |name: &str| dir.0.join(name).display().to_string();
     let other = with(&flags, "--store", format!("sqlite:{}", path("other.db")));
-    let other = with(&other, "--listen", format!("unix:{}", path("other.sock")));
+    let other = with(&other, "--listen", common::listen_at(&dir.0, "other.sock"));
     let said = second_kernel(&dir.0, &other).await;
     assert!(
         said.contains("the snapshot store is in use by another process"),
@@ -192,7 +192,7 @@ async fn a_kernel_killed_with_sigkill_leaves_its_stores_free_for_a_restart() {
     let dir = Dir::new("locks-killed");
     let metrics = free_addr();
     let flags = flags(&dir.0, &metrics);
-    let addr = format!("unix:{}", dir.0.join("k.sock").display());
+    let addr = common::listen_at(&dir.0, "k.sock");
     let mut first = spawn(&dir.0, &flags);
     wait_for(&addr).await;
     start_worker(addr.clone(), TestWorker::honest()).await;

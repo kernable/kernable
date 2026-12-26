@@ -791,6 +791,7 @@ async fn invalid_deployments_are_refused() {
 }
 
 /// One request to the kernel's local socket: the whole response.
+#[cfg(unix)]
 async fn local(socket: &std::path::Path, method: &str, path: &str) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut conn = tokio::net::UnixStream::connect(socket).await.unwrap();
@@ -823,6 +824,8 @@ async fn cli(args: &[&str]) -> (i32, String) {
     .unwrap()
 }
 
+// The local socket is a Unix socket.
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_local_socket_serves_readiness_and_drops_an_old_deployment_while_the_kernel_runs() {
     use std::os::unix::fs::PermissionsExt;

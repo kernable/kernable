@@ -159,6 +159,7 @@ fn a_rejection_reads_as_its_message() {
 }
 
 /// Passes what `r` reads on to `w`; while `frozen`, nothing, and the connection stays open.
+#[cfg(unix)]
 async fn pump(
     mut r: impl tokio::io::AsyncRead + Unpin,
     mut w: impl tokio::io::AsyncWrite + Unpin,
@@ -181,6 +182,7 @@ async fn pump(
     }
 }
 
+#[cfg(unix)]
 /// A TCP proxy to the kernel's socket at `to` that can be frozen, as when the network cuts a
 /// kernel off without a word (a partition): its address and the switch.
 async fn freezable_proxy(to: PathBuf) -> (String, std::sync::Arc<std::sync::atomic::AtomicBool>) {
@@ -202,6 +204,7 @@ async fn freezable_proxy(to: PathBuf) -> (String, std::sync::Arc<std::sync::atom
     (format!("http://{addr}"), frozen)
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pair_client_turns_to_the_other_kernel_within_seconds_when_one_is_cut_off() {
     let kernel = TestKernel::new(&["shop.*"], &[]);
