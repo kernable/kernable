@@ -989,7 +989,8 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(emails, {"a1": "max@example.com"})
         for name in os.listdir(self.kernel.dir):
             path = os.path.join(self.kernel.dir, name)
-            if os.path.isfile(path):
+            # Lock files are empty, and Windows refuses to read one the kernel holds.
+            if os.path.isfile(path) and not name.endswith(".lock"):
                 with open(path, "rb") as f:
                     content = f.read()
                 self.assertNotIn(b"max@example.com", content, name)
@@ -1389,7 +1390,8 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(registered.events[0].redacted, ["email"])
         for name in os.listdir(self.kernel.dir):
             path = os.path.join(self.kernel.dir, name)
-            if os.path.isfile(path):
+            # Lock files are empty, and Windows refuses to read one the kernel holds.
+            if os.path.isfile(path) and not name.endswith(".lock"):
                 with open(path, "rb") as f:
                     self.assertNotIn(b"max@example.com", f.read(), name)
 

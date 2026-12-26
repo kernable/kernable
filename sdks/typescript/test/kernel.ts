@@ -35,6 +35,12 @@ export interface TestKernelOptions {
   processes?: boolean;
 }
 
+/** A free TCP port on 127.0.0.1, found at once (a child process asks; net is asynchronous). */
+function freePortNow(): number {
+  const script = 'const s = require("node:net").createServer().listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); });';
+  return Number(execFileSync(process.execPath, ["-e", script], { encoding: "utf8" }).trim());
+}
+
 /** A free TCP port on 127.0.0.1. */
 export function freePort(): Promise<number> {
   return new Promise((resolve) => {
@@ -48,7 +54,8 @@ export function freePort(): Promise<number> {
 export class TestKernel {
   readonly dir = tempDir("kn-");
   readonly socket = join(this.dir, "kernable.sock");
-  url = `unix:${this.socket}`;
+  // Known from the start, so a client can be made before the kernel runs.
+  url = OVER_TCP ? `127.0.0.1:${freePortNow()}` : `unix:${this.socket}`;
   /** Client TLS files for `app` when started with `tls`. */
   readonly tlsFiles?: TlsFiles;
   metricsUrl?: string;
@@ -95,8 +102,8 @@ export class TestKernel {
   private async configure(): Promise<void> {
     if (this.configured) return;
     this.configured = true;
-    if (this.options.tls || OVER_TCP) this.url = `127.0.0.1:${await freePort()}`;
     if (this.options.tls) {
+      if (!OVER_TCP) this.url = `127.0.0.1:${await freePort()}`;
       this.flags.push("--tls-cert", "kernel.tls.crt", "--tls-key", "kernel.tls.key", "--tls-client-ca", "ca.tls.crt");
     }
     this.flags.push("--listen", this.url);

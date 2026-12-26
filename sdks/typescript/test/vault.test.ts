@@ -41,7 +41,8 @@ test("personal fields and secrets live in the vault and an erasing event deletes
 
     // Neither the email nor the password is in any file of the kernel in clear.
     const files = readdirSync(kernel.dir, { withFileTypes: true })
-      .filter((f) => f.isFile())
+      // Lock files are empty, and Windows refuses to read one the kernel holds.
+      .filter((f) => f.isFile() && !f.name.endsWith(".lock"))
       .map((f) => readFileSync(join(kernel.dir, f.name)));
     for (const secret of ["max@example.com", "correct horse"]) {
       assert.ok(!files.some((b) => b.includes(secret)), `${secret} is stored in clear`);
