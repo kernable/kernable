@@ -9,6 +9,7 @@ Running kernable in production: on your own servers, safely, and watched. Most o
 | [Run kernable on your own servers](./self-host) | From a bare Linux machine to a node that starts with it: install, a user, keys, systemd, the firewall. Every setting of the node: [kernable node and project.toml](../reference/node). |
 | [Deploy, upgrade and roll back](./deploy) | You put a new version of a service into production, upgrade the kernel, or run versions side by side and switch back. |
 | [Monitor kernable](./monitor) | You want metrics, health checks, alerts and logs, or a reactor parked events. |
+| [Run kernable on Windows](./windows) | You develop on Windows, or run one kernel on a Windows machine: install, start, what differs. |
 
 ## Keep data safe
 
