@@ -37,7 +37,9 @@ toml = "1"
 rcgen = "0.14"
 tracing = "0.1"
 # The backup follower's S3 requests: a small blocking client with rustls.
-ureq = { version = "3", default-features = false, features = ["rustls"] }
+# 3.5: from 3.6 its `rustls` feature brings aws-lc-rs (a C build with cmake, and a second crypto
+# library beside ring).
+ureq = { version = "~3.5", default-features = false, features = ["rustls"] }
 hmac = "0.12"
 # An instance's vault and exchange keys, derived from its one key (design/instance-keys.md).
 hkdf = "0.12"
