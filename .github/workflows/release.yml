@@ -292,7 +292,8 @@ jobs:
 
   docs:
     name: Documentation on kernable.com
-    needs: [version, assemble]
+    # After the downloads: both rsync as the release user, and rrsync lets one in at a time.
+    needs: [version, assemble, github]
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     environment: release
