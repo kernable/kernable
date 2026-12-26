@@ -158,7 +158,8 @@ class Keys(unittest.TestCase):
         self.assertEqual(open_("a2", "p-2").code, "unique_taken")
         for name in os.listdir(self.kernel.dir):  # the vault keeps the value and the key
             path = os.path.join(self.kernel.dir, name)
-            if os.path.isfile(path):
+            # Lock files are empty, and Windows refuses to read one the kernel holds.
+            if os.path.isfile(path) and not name.endswith(".lock"):
                 with open(path, "rb") as f:
                     content = f.read()
                 self.assertFalse(b"max@example.com" in content or hashlib.sha256(b"max@example.com").digest() in content, name)
