@@ -155,9 +155,11 @@ jobs:
         working-directory: sdks/go
         run: go vet ./... && go test -count=1 ./...
       - name: TypeScript SDK
+        if: ${{ !cancelled() }}  # each SDK reports, whatever the one before found
         working-directory: sdks/typescript
         run: npm ci --no-audit --no-fund && npx tsc && node --test test/unit/*.test.ts test/*.test.ts
       - name: Python SDK
+        if: ${{ !cancelled() }}  # each SDK reports, whatever the one before found
         working-directory: sdks/python
         run: |
           python -m venv .venv

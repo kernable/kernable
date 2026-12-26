@@ -16,8 +16,10 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -493,7 +495,10 @@ func TestAnAgentOrdersOverMCPRecordedOnceRefusedOverTheLimitApprovedByAPerson(t 
 func TestOverStdioTheAgentStartsTheAppTalksJSONLinesAndTheAppEndsWithItsInput(t *testing.T) {
 	kernel := newTestKernel(t, []string{"notes.*"}, kernelOptions{})
 	kernel.start()
-	bin := t.TempDir() + "/mcpstdio"
+	bin := filepath.Join(t.TempDir(), "mcpstdio")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
 	if out, err := exec.Command("go", "build", "-o", bin, "./testdata/mcpstdio").CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
